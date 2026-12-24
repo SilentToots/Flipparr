@@ -12,6 +12,7 @@ existing test touched the transport layer at all. Since 2026-10-04 it runs
 against the production server, Waitress (app.make_server).
 """
 
+import atexit
 import gzip
 import http.client
 import socket
@@ -36,6 +37,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 _TEMP = tempfile.TemporaryDirectory()
+# Other test modules can still use these environment paths after this suite.
+atexit.register(_TEMP.cleanup)
 _ROOT = Path(_TEMP.name)
 (_ROOT / "web").mkdir()
 (_ROOT / "web" / "index.html").write_text("<!doctype html><title>shell</title>")
@@ -54,23 +57,28 @@ os.environ["COMICARR_AUTH_CONFIG"] = str(_ROOT / "auth.json")
 import app  # noqa: E402  (import after the environment is prepared)
 
 
-def _start_server() -> str:
-    """Boot the server under test and return its base URL."""
-    server, port = app.make_server("127.0.0.1", 0)
-    threading.Thread(target=server.run, daemon=True).start()
-    _SERVERS.append(server)
-    return f"http://127.0.0.1:{port}"
-
-
-_SERVERS: list = []
-
-
-def tearDownModule():
-    for server in _SERVERS:
-        server.close()
-        server.task_dispatcher.shutdown(timeout=1)
+def _close_catalog():
     if app._CATALOG_STORE is not None:
         app._CATALOG_STORE.close()
+
+
+def setUpModule():
+    unittest.addModuleCleanup(_close_catalog)
+
+
+def _start_server(add_cleanup=unittest.addModuleCleanup) -> str:
+    """Stop workers before closing the database that owns their connections."""
+    server, port = app.make_server("127.0.0.1", 0)
+    thread = threading.Thread(target=server.run, daemon=True)
+
+    def stop():
+        server.close()
+        server.task_dispatcher.shutdown(timeout=1)
+        thread.join(timeout=2)
+
+    add_cleanup(stop)
+    thread.start()
+    return f"http://127.0.0.1:{port}"
 
 
 class Response:
@@ -1270,7 +1278,6 @@ class HttpContractTests(unittest.TestCase):
         self.assertEqual(unknown_size.status, 422)
 
     def _series_run(self, store, title: str) -> int:
-
         with transaction(store.database_path) as connection:
             return connection.execute(
                 """INSERT INTO series_runs(canonical_title, canonical_key, format, created_at, updated_at)
@@ -2104,16 +2111,19 @@ class RouteCensusTests(unittest.TestCase):
 class ReaderProfileHttpTests(unittest.TestCase):
     """Profiles end to end over HTTP, each test on its own library and sign-in config."""
 
-    @classmethod
-    def setUpClass(cls):
-        cls.base = _start_server()
-
     def setUp(self):
         folder = Path(tempfile.mkdtemp(dir=_ROOT))
         env = {"COMICARR_DATABASE": str(folder / "profiles.db"), "COMICARR_AUTH_CONFIG": str(folder / "auth.json")}
         patcher = patch.dict("app.os.environ", env)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # Each profile database needs its own workers. An idle worker from
+        # the last test cannot safely have its connection closed under it.
+        catalog = patch.object(app, "_CATALOG_STORE", None)
+        catalog.start()
+        self.addCleanup(catalog.stop)
+        self.addCleanup(_close_catalog)
+        self.base = _start_server(self.addCleanup)
         app._LOGIN_THROTTLE.clear()
         self.addCleanup(app._LOGIN_THROTTLE.clear)
 
