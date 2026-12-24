@@ -6903,6 +6903,33 @@ class StoreCloseTests(unittest.TestCase):
     (2026-11-15), each test moving the database while a comic's package was
     still being made in the background."""
 
+    def test_short_lived_workers_release_their_connections(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = CatalogStore(Path(folder) / "catalog.sqlite3")
+            seen = []
+
+            def read():
+                with store._connect() as db:
+                    db.execute("SELECT version FROM schema_info").fetchone()
+                    seen.append(db)
+
+            try:
+                live = store._connect()
+                for _ in range(100):
+                    worker = threading.Thread(target=read)
+                    worker.start()
+                    worker.join()
+                self.assertEqual(len(seen), 100)
+                self.assertIs(store._connect(), live)
+                self.assertEqual(live.execute("SELECT 1").fetchone()[0], 1)
+                # The last worker can remain until the next connection opens.
+                self.assertLessEqual(len(store._connections), 2)
+                for retired in seen[:-1]:
+                    with self.assertRaises(sqlite3.ProgrammingError):
+                        retired.execute("SELECT 1")
+            finally:
+                store.close()
+
     def test_closing_while_threads_query_does_not_crash_them(self):
         with tempfile.TemporaryDirectory() as folder:
             store = CatalogStore(Path(folder) / "catalog.sqlite3")

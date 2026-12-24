@@ -920,6 +920,17 @@ class CatalogStore:
                 return kept
             except sqlite3.ProgrammingError:
                 self._thread.connection = None
+        # A short-lived worker loses its thread-local reference at exit,
+        # but the store still owns the connection. Reclaim those handles
+        # before opening another one, off the hot path for reused connections.
+        # As in close(), never close a connection under a live worker.
+        with self._connections_lock:
+            expired = [c for c in self._connections if c._owner is not None and not c._owner.is_alive()]
+            for stale in expired:
+                self._connections.remove(stale)
+        for stale in expired:
+            with contextlib.suppress(sqlite3.Error):
+                stale.close()
         connection = sqlite3.connect(
             self.database_path,
             timeout=30,
