@@ -9,8 +9,9 @@ import os
 import hashlib
 import shutil
 import sqlite3
+from database_fixtures import open_store, transaction
 import tempfile
-from catalog_store import ADMIN_USER_ID, SCHEMA_VERSION, CatalogStore
+from catalog_store import ADMIN_USER_ID, SCHEMA_VERSION
 import threading
 import types
 import contextlib
@@ -42,6 +43,58 @@ def comic_page(label: str = "page") -> bytes:
 # The real Metron cover fallback, for the tests about it; every other test
 # has it answer nothing, so no search test reaches Metron from CI.
 REAL_METRON_FIRST_ISSUE_COVERS = app._metron_first_issue_covers
+
+
+class ResourceCleanupTests(unittest.TestCase):
+    def test_health_and_system_close_each_probe_even_on_query_failure(self):
+        connect = sqlite3.connect
+        with tempfile.TemporaryDirectory() as folder:
+            store = open_store(self, Path(folder) / "catalog.db")
+            opened = []
+
+            def track(*args, **kwargs):
+                db = connect(*args, **kwargs)
+                opened.append(db)
+                return db
+
+            with (
+                patch("app.catalog_store", return_value=store),
+                patch("app.catalog_database_path", return_value=store.database_path),
+                patch("app.sqlite3.connect", side_effect=track),
+            ):
+                for valid in (True, False):
+                    if not valid:
+                        with store._connect() as db:
+                            db.execute("DROP TABLE schema_info")
+                    for probe in (app.catalog_health, app.system_status):
+                        with self.subTest(probe=probe.__name__, valid=valid):
+                            opened.clear()
+                            result = probe()
+                            if probe is app.catalog_health:
+                                self.assertEqual(result[0], valid)
+                            else:
+                                self.assertEqual(result["database"]["schema"], SCHEMA_VERSION if valid else None)
+                            self.assertEqual(len(opened), 1)
+                            with self.assertRaises(sqlite3.ProgrammingError):
+                                opened[0].execute("SELECT 1")
+
+    def test_http_error_releases_original_response_and_keeps_bounded_details(self):
+        class BrokenBody(io.BytesIO):
+            def read(self, size=-1):
+                raise OSError("interrupted")
+
+        url = "https://example.invalid/api?apikey=private"
+        for body, expected in [(io.BytesIO(b"x" * 8192), b"x" * 4096), (BrokenBody(), b"")]:
+            error = urllib.error.HTTPError(url, 429, "Busy", {"Retry-After": "60"}, body)
+            with self.subTest(body=type(body).__name__), patch.object(app._HTTP_OPENER, "open", side_effect=error):
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    app._safe_urlopen(urllib.request.Request(url), timeout=1)
+                with caught.exception as wrapped:
+                    self.assertTrue(body.closed)
+                    self.assertEqual(wrapped.code, 429)
+                    self.assertEqual(wrapped.headers["Retry-After"], "60")
+                    self.assertNotIn("private", wrapped.geturl())
+                    self.assertEqual(wrapped.read(), expected)
 
 
 class FilenameParserTests(unittest.TestCase):
@@ -9391,7 +9444,7 @@ class ReadingListTests(unittest.TestCase):
             (root / name).write_bytes(b"comic")
             parsed.append(app.ParsedFile(str(root / name), name, ".cbz", title, issue=issue, year=year))
         by_path = {item.path: (item, year) for item, (_, _, _, year) in zip(parsed, files)}
-        store = CatalogStore(root / "catalog.db")
+        store = open_store(self, root / "catalog.db")
         store.perform_scan(store.begin_scan(str(root), True), lambda *_: list(parsed), lambda p: {
             "parsed": p.__dict__, "lookup_identity": p.__dict__, "embedded_metadata": {},
             "file_health": {"status": "ok"},
@@ -9404,7 +9457,7 @@ class ReadingListTests(unittest.TestCase):
     def _ids(self, store):
         """By title: (run id, {number: file id}) and a file's live signature."""
         out = {}
-        with sqlite3.connect(store.database_path) as connection:
+        with transaction(store.database_path) as connection:
             for run_id, title in connection.execute("SELECT id, canonical_title FROM series_runs"):
                 files = {
                     str(number): (int(file_id), f"{mtime:x}-{size:x}") for number, file_id, mtime, size in connection.execute(
@@ -9627,7 +9680,7 @@ class ReadingListImportTests(ReadingListTests):
             store = self._library(Path(folder))
             self._open(stack, store)
             ids = self._ids(store)
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 connection.execute(
                     "INSERT INTO series_provider_ids(series_run_id, provider, provider_id, confirmed, source, updated_at) VALUES (?, 'comic_vine', '9001', 1, 'test', 'now')",
                     (ids["Green Lantern"][0],))
@@ -11094,7 +11147,7 @@ class QuietSweepAndCoverCacheTests(unittest.TestCase):
         """The bell is asked on every page load; writing its mark each time
         made the database look changed and the catalog was rebuilt for it."""
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             now = dt.datetime(2026, 10, 5, 12, 0, tzinfo=dt.timezone.utc)
             recent = (now - dt.timedelta(minutes=10)).isoformat()
             store.set_notification_mark("arrivals", recent)
@@ -11144,10 +11197,10 @@ class IntakeEraCompatibilityTests(unittest.TestCase):
         return path
 
     def _intake(self, folder):
-        store = CatalogStore(Path(folder) / "catalog.db")
+        store = open_store(self, Path(folder) / "catalog.db")
         scan_id = store.begin_scan(str(Path(folder) / "comics"), True)
         store.perform_scan(scan_id, app.scan_folder, app.inventory_file)
-        with sqlite3.connect(store.database_path) as connection:
+        with transaction(store.database_path) as connection:
             rows = connection.execute(
                 """SELECT files.filename, series_runs.canonical_title, series_runs.start_year,
                           file_identities.identity_kind, file_identities.issue_number, file_identities.volume_number
@@ -11661,7 +11714,8 @@ class StartupPreconditionTests(unittest.TestCase):
             database = Path(folder) / "flipparr.db"
             with patch("app.catalog_database_path", return_value=database), patch.object(app, "_CATALOG_STORE", None):
                 app.check_startup_preconditions()
-                with sqlite3.connect(database) as connection:
+                self.addCleanup(app._CATALOG_STORE.close)
+                with transaction(database) as connection:
                     connection.execute("UPDATE schema_info SET version=?", (SCHEMA_VERSION + 1,))
                 with patch.object(app, "_CATALOG_STORE", None):
                     with self.assertRaises(app.StartupRefused) as refused:
@@ -11674,6 +11728,7 @@ class StartupPreconditionTests(unittest.TestCase):
             database = Path(folder) / "config" / "flipparr.db"
             with patch("app.catalog_database_path", return_value=database), patch.object(app, "_CATALOG_STORE", None):
                 found = app.check_startup_preconditions()
+                self.addCleanup(app._CATALOG_STORE.close)
                 self.assertTrue(database.is_file(), "a missing config folder it may create is created, and the catalog in it")
         self.assertEqual(found["schema"], SCHEMA_VERSION)
 
@@ -11903,7 +11958,7 @@ class CbzConversionTests(unittest.TestCase):
                 info = tarfile.TarInfo(name)
                 info.size = len(data)
                 archive.addfile(info, io.BytesIO(data))
-        self.store = CatalogStore(self.root / "catalog.db")
+        self.store = open_store(self, self.root / "catalog.db")
         self.patches = [patch("app.catalog_store", return_value=self.store),
                         patch("app.unpack_work_dir", return_value=self.root / "unpack"),
                         patch("app.CBZ_CONVERTIBLE_KINDS", frozenset({"tar"})),
@@ -12047,13 +12102,13 @@ class PageFingerprintTests(unittest.TestCase):
                 self.pages[f"{index + 1:02d}.jpg"] = buffer.getvalue()
                 archive.writestr(f"{index + 1:02d}.jpg", buffer.getvalue())
         parsed = [app.ParsedFile(str(comic), comic.name, ".cbz", "Example", issue="1")]
-        self.store = CatalogStore(self.root / "catalog.db")
+        self.store = open_store(self, self.root / "catalog.db")
         self.store.perform_scan(self.store.begin_scan(str(self.root), True), lambda *_: list(parsed), lambda p: {
             "parsed": p.__dict__, "lookup_identity": p.__dict__, "embedded_metadata": {}, "file_health": {"status": "ok"},
             "recommendation": {"title": "Example", "issue": p.issue, "record_type": "single_issue", "publisher": "X", "source": "Test"},
             "file_cover": None,
         })
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             self.file_id = connection.execute("SELECT id FROM files").fetchone()[0]
         self.comic = comic
         for each in (patch("app.catalog_store", return_value=self.store),
@@ -12079,7 +12134,7 @@ class PageFingerprintTests(unittest.TestCase):
     def test_packing_and_a_one_pass_fill_fingerprint_every_page(self):
         app.build_offline_package(self.file_id)
         self.assertEqual(set(self._kept()), set(self.pages))
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             connection.execute("DELETE FROM page_fingerprints")
         app.render_file_page(self.file_id, 0, "read")
         filled = app.ensure_page_fingerprints(self.file_id)
@@ -12111,7 +12166,7 @@ class _ComicCopiesTestCase(unittest.TestCase):
         # and a file's path must sit under the library root the store resolves.
         self.root = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, self.root, True)
-        self.store = CatalogStore(self.root / "catalog.db")
+        self.store = open_store(self, self.root / "catalog.db")
         for each in (patch("app.catalog_store", return_value=self.store),
                      patch("app.reading_cache_dir", return_value=self.root / "reading-cache"),
                      patch("app.cover_cache_dir", return_value=self.root / "cover-cache"),
@@ -12132,7 +12187,7 @@ class _ComicCopiesTestCase(unittest.TestCase):
             "recommendation": {"title": "Example", "issue": "1", "record_type": "single_issue", "publisher": "X", "source": "Test"},
             "file_cover": None,
         })
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             return {name: file_id for name, file_id in connection.execute("SELECT filename, id FROM files")}
 
 
@@ -12174,7 +12229,7 @@ class ArchiveCheckTests(_ComicCopiesTestCase):
         self.assertEqual((health["code"], health["proven"], health["source"]), ("unreadable_pages", True, "check"))
         self.assertEqual(health["signature"], app._file_signature(self.root / "Example 002.cbz"))
         self.assertIn("1 of 2 pages are damaged", health["message"])
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             rows = dict(connection.execute("SELECT file_id, outcome FROM archive_checks").fetchall())
         self.assertEqual(rows, {whole: "whole", damaged: "damaged"})
         self.assertEqual(app._unchecked_comics(), [], "neither is read again until it changes")
@@ -12222,7 +12277,7 @@ class ArchiveCheckTests(_ComicCopiesTestCase):
         first, second, third = self._many(3)
         for file_id in (first, second, third):
             self._mark(file_id, proven=False, code="corrupt_archive" if file_id == third else "unreadable_pages")
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             connection.execute("""INSERT INTO file_replacement_requests(file_id, reason_code, status, created_at, updated_at)
                                   VALUES (?, 'corrupt', 'searching', 'now', 'now')""", (second,))
         def request(file_id, reason, *_args, **kwargs):
@@ -12257,13 +12312,13 @@ class ArchiveCheckTests(_ComicCopiesTestCase):
         self.assertEqual(result["requested"], 2)
         self.assertEqual([call.args[0] for call in asked.call_args_list], ids[:2])
         self.assertTrue(all(call.kwargs["automatic"] for call in asked.call_args_list))
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             kind, payload = connection.execute("SELECT kind, payload_json FROM notifications").fetchone()
         self.assertEqual((kind, len(json.loads(payload)["items"])), ("damaged_replacing", 2))
 
     def test_a_damaged_copy_whose_issue_has_a_whole_copy_is_not_downloaded_again(self):
         ids = self._many(2)
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             linked = {row[0] for row in connection.execute("SELECT issue_id FROM file_issue_links WHERE file_id IN (?, ?)", ids)}
         self.assertEqual(len(linked), 1, "two copies of Example #1")
         self._mark(ids[0])
@@ -12276,7 +12331,7 @@ class ArchiveCheckTests(_ComicCopiesTestCase):
     def test_an_automatic_replacement_whose_search_ran_out_is_left_for_a_person(self):
         [file_id] = self._many(1)
         self._mark(file_id)
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             connection.execute("""INSERT INTO file_replacement_requests(file_id, reason_code, status, created_at, updated_at,
                                   automatic) VALUES (?, 'corrupt', 'failed', 'now', 'now', 1)""", (file_id,))
         with patch.object(self.store, "request_file_replacement") as asked, \
@@ -12301,7 +12356,7 @@ class OneCopyPerIssueTests(_ComicCopiesTestCase):
         if small_damaged:
             self.store.set_file_health(little, str(self.root / "Example 001 (small).cbz"),
                                        {"status": "error", "code": "unreadable_pages", "proven": True, "message": "x"})
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             issue_id = connection.execute("SELECT issue_id FROM file_issue_links WHERE file_id=?", (big,)).fetchone()[0]
         return big, little, issue_id
 
@@ -12310,7 +12365,7 @@ class OneCopyPerIssueTests(_ComicCopiesTestCase):
         [group] = app.duplicate_copies()
         self.assertEqual((group["keepFileId"], group["why"]), (str(big), "the whole copy"))
         self.store.set_file_health(little, str(self.root / "Example 001 (small).cbz"), {"status": "ok", "message": ""})
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             connection.execute("""INSERT INTO page_panels(file_id, page_member, file_signature, source, panels_json, segmented,
                                   updated_at) VALUES (?, '01.jpg', 'x', 'manual', '[]', 1, 'now')""", (little,))
         [group] = app.duplicate_copies()
@@ -12326,7 +12381,7 @@ class OneCopyPerIssueTests(_ComicCopiesTestCase):
         self.assertIn("/.flipparr/duplicates/", moved.as_posix())
         self.assertFalse((self.root / "Example 001 (small).cbz").exists())
         self.assertEqual(app.duplicate_copies(), [])
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             present, path = connection.execute("SELECT present, path FROM files WHERE id=?", (little,)).fetchone()
             [row] = connection.execute("SELECT kept_file_id, removed_file_id, resolved_by FROM duplicate_resolutions").fetchall()
         self.assertEqual((present, path), (0, str(moved)), "the record stays, set aside")
@@ -12341,7 +12396,7 @@ class OneCopyPerIssueTests(_ComicCopiesTestCase):
         with patch("app.os.replace", side_effect=OSError("read-only")), self.assertRaises(OSError):
             app.keep_one_copy(issue_id, big)
         self.assertTrue((self.root / "Example 001 (small).cbz").is_file())
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM duplicate_resolutions").fetchone()[0], 0)
             self.assertEqual(connection.execute("SELECT present FROM files WHERE id=?", (little,)).fetchone()[0], 1)
 
@@ -12357,7 +12412,7 @@ class OneCopyPerIssueTests(_ComicCopiesTestCase):
         target.parent.mkdir(parents=True)
         source.rename(target)
         self.assertEqual(app.finish_pending_set_asides(), {"finished": 1, "dropped": 0, "unsettled": 0})
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             present, path = connection.execute("SELECT present, path FROM files WHERE id=?", (little,)).fetchone()
             state = connection.execute("SELECT state FROM duplicate_resolutions WHERE id=?", (resolution,)).fetchone()[0]
         self.assertEqual((present, path, state), (0, str(target), "done"))
@@ -12366,7 +12421,7 @@ class OneCopyPerIssueTests(_ComicCopiesTestCase):
         other = self.store.begin_set_aside(issue_id, big, big, str(self.root / "Example 001 (big).cbz"),
                                            str(target.with_name("x.cbz")), reason="test", by="admin")
         self.assertEqual(app.finish_pending_set_asides(), {"finished": 0, "dropped": 1, "unsettled": 0})
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             self.assertIsNone(connection.execute("SELECT 1 FROM duplicate_resolutions WHERE id=?", (other,)).fetchone())
 
     def test_a_device_holding_the_set_aside_copy_keeps_it_and_its_saves_land(self):
@@ -12403,7 +12458,7 @@ class OneCopyPerIssueTests(_ComicCopiesTestCase):
         issue_id = self.store.issue_of_file(new)
         app._set_aside_damaged_copies(new, {"issueId": str(issue_id)})
         self.assertFalse((self.root / "Example 001.cbz").exists())
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             self.assertEqual(connection.execute("SELECT resolved_by FROM duplicate_resolutions").fetchone()[0], "import")
         app._set_aside_damaged_copies(new, {"issueId": str(issue_id), "replacementId": "3"})  # a replacement: its own swap
 
@@ -12763,7 +12818,7 @@ class ComicPlaceTests(_ComicCopiesTestCase):
         app.ensure_page_fingerprints(scan)
         place = app.file_reading_progress(scan, user_id=ADMIN_USER_ID)
         self.assertEqual((place["page"], place["placeFound"]), (1, "near"))
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             connection.execute("UPDATE comic_reading SET page_sha256=NULL, page_dhash=NULL, page=2, page_count=4")
         guessed = app.file_reading_progress(scan, user_id=ADMIN_USER_ID)
         self.assertEqual((guessed["page"], guessed["placeFound"]), (2, "fraction"), "the same point of the way through")
@@ -12875,11 +12930,11 @@ class ComicBackdropTests(_ComicCopiesTestCase):
             "Example 001 (new).cbz": [("00-ad.jpg", self._page(9))] + [(f"p{index + 1}.jpg", data) for index, data in enumerate(pages)],
         })
         old, new = ids["Example 001.cbz"], ids["Example 001 (new).cbz"]
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             run = connection.execute("SELECT series_run_id FROM file_identities WHERE file_id=?", (old,)).fetchone()[0]
         app.choose_series_backdrop(run, str(old), 2)
         app.ensure_page_fingerprints(new)
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             connection.execute("UPDATE files SET present=0 WHERE id=?", (old,))  # replaced
         backdrop = app.series_backdrop(run)
         self.assertEqual((backdrop["source"], backdrop["fileId"], backdrop["page"]), ("chosen", str(new), 3),
@@ -12910,7 +12965,7 @@ class LibraryCbzConversionTests(_ComicCopiesTestCase):
             "recommendation": {"title": "Example", "issue": "1", "record_type": "single_issue", "publisher": "X", "source": "Test"},
             "file_cover": None,
         })
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             self.file_id = connection.execute("SELECT id FROM files").fetchone()[0]
         self.comic = comic
         patcher = patch("app.CBZ_CONVERTIBLE_KINDS", frozenset({"tar"}))
@@ -13023,7 +13078,7 @@ class LibraryCbzConversionTests(_ComicCopiesTestCase):
         [row] = self.store.cbz_conversions()
         self.assertEqual((row["outcome"], row["file_id"]), ("kept", self.file_id))
         self.assertTrue(row["reason"].startswith("failed: "), row["reason"])
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             result = json.loads(connection.execute("SELECT result_json FROM files WHERE id=?", (self.file_id,)).fetchone()[0])
         self.assertEqual((result["file_health"]["status"], result["file_health"]["code"]), ("error", "unreadable_pages"))
         from catalog_store import _health_label
@@ -13044,7 +13099,7 @@ class LibraryCbzConversionTests(_ComicCopiesTestCase):
 
     def test_a_gone_copys_record_at_the_cbz_name_steps_aside(self):
         cbz = self.root / "Example 001.cbz"
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             root = connection.execute("SELECT id FROM library_roots").fetchone()[0]
             gone = connection.execute(
                 """INSERT INTO files(root_id, path, filename, extension, size_bytes, mtime_ns, fingerprint, parsed_json,
@@ -13052,18 +13107,18 @@ class LibraryCbzConversionTests(_ComicCopiesTestCase):
                 (root, str(cbz), cbz.name)).lastrowid
         self.assertEqual(app.convert_library_file_to_cbz(self.file_id, self.comic, self.root), "converted")
         self.assertEqual(self.store.library_file_path(self.file_id), cbz)
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             moved = connection.execute("SELECT path, present FROM files WHERE id=?", (gone,)).fetchone()
         self.assertEqual(moved, (f"{cbz}#superseded-by-{self.file_id}", 0))
 
     def test_a_scan_cut_off_by_a_restart_does_not_hold_the_job_back(self):
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             connection.execute("UPDATE scan_runs SET status='scanning', started_at=?",
                                ((dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=30)).isoformat(),))
         with patch("app.threading.Thread"):
             self.assertTrue(app.start_cbz_conversion()["running"])
         app._CBZ_JOB["running"] = False
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             connection.execute("UPDATE scan_runs SET started_at=?", (dt.datetime.now(dt.timezone.utc).isoformat(),))
         with self.assertRaisesRegex(ValueError, "scan"):
             app.start_cbz_conversion()
@@ -13072,7 +13127,7 @@ class LibraryCbzConversionTests(_ComicCopiesTestCase):
         disguised = self.root / "Example 002.cbr"
         with zipfile.ZipFile(disguised, "w") as archive:
             archive.writestr("01.jpg", self.pages[0])
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             root = connection.execute("SELECT id FROM library_roots").fetchone()[0]
             file_id = connection.execute(
                 """INSERT INTO files(root_id, path, filename, extension, size_bytes, mtime_ns, fingerprint, parsed_json, result_json,
@@ -13389,7 +13444,7 @@ class FirstPanelReadExtractionTests(_ComicCopiesTestCase):
         extractions.clear()
         with patch("app.read_archive_member", side_effect=counted), patch("app.panel_model_session", return_value=None), \
                 patch("app.vision_model_ready", return_value=False):
-            with sqlite3.connect(self.store.database_path) as connection:
+            with transaction(self.store.database_path) as connection:
                 connection.execute("DELETE FROM page_panels WHERE file_id=?", (file_id,))
             app.file_page_panels(file_id, 1)
         self.assertEqual(extractions, [], "cached renders and a stored fingerprint: the archive is not opened")

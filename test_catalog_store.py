@@ -1,6 +1,7 @@
 import datetime as dt
 import json
 import sqlite3
+from database_fixtures import open_store, transaction
 import tempfile
 import threading
 import unittest
@@ -19,7 +20,7 @@ class CatalogStoreTests(unittest.TestCase):
         """Gate 4 (2026-10-05): a connection per operation cost 33 ms a write
         on a NAS volume; a thread's is kept, and `with` ends the transaction."""
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             connection = store._connect()
             with connection:
                 connection.execute("CREATE TABLE t(x)")
@@ -54,7 +55,7 @@ class CatalogStoreTests(unittest.TestCase):
     def test_merge_keeps_the_clean_title_over_an_identifier_title(self):
         """Merging a stamped duplicate must not rename the run the user kept."""
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "merge.db")
+            store = open_store(self, Path(folder) / "merge.db")
             with store._connect() as connection:
                 for title in ("saga", "Saga 1398374447"):
                     connection.execute(
@@ -79,7 +80,7 @@ class CatalogStoreTests(unittest.TestCase):
             second.mkdir()
             comic = first / "Example 001.cbz"
             comic.write_bytes(b"comic")
-            store = CatalogStore(base / "catalog.db")
+            store = open_store(self, base / "catalog.db")
 
             first_scan = store.begin_scan(str(first), True)
             store.perform_scan(first_scan, lambda *_: [
@@ -107,7 +108,7 @@ class CatalogStoreTests(unittest.TestCase):
             base = Path(folder)
             comic = base / "Example 001.cbz"
             comic.write_bytes(b"comic")
-            store = CatalogStore(base / "catalog.db")
+            store = open_store(self, base / "catalog.db")
             parsed = [ParsedFile(str(comic), comic.name, ".cbz", "Example", issue="1")]
             calls = []
 
@@ -142,7 +143,7 @@ class CatalogStoreTests(unittest.TestCase):
                 comic = root / f"Chew {number.zfill(3)}.cbz"
                 comic.write_bytes(number.encode())
                 comics.append((comic, number))
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: [
                 ParsedFile(str(comic), comic.name, ".cbz", "Chew", issue=number) for comic, number in comics
@@ -165,7 +166,7 @@ class CatalogStoreTests(unittest.TestCase):
 
     def test_a_run_whose_files_credit_nobody_is_asked_about_once(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             now = _utc_now()
             with store._connect() as connection:
                 run_id = connection.execute(
@@ -203,7 +204,7 @@ class CatalogStoreTests(unittest.TestCase):
 
     def test_releases_refused_for_a_misread_scene_name_are_taken_back(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             now = _utc_now()
             with store._connect() as connection:
                 connection.execute("PRAGMA foreign_keys = OFF")
@@ -243,7 +244,7 @@ class CatalogStoreTests(unittest.TestCase):
 
     def test_an_unproven_refusal_sets_a_release_aside_for_a_day_not_for_good(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             now = _utc_now()
             with store._connect() as connection:
                 connection.execute("PRAGMA foreign_keys = OFF")
@@ -274,7 +275,7 @@ class CatalogStoreTests(unittest.TestCase):
 
     def test_the_old_checks_vague_refusals_are_taken_back(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             now = _utc_now()
             with store._connect() as connection:
                 connection.execute("PRAGMA foreign_keys = OFF")
@@ -329,7 +330,7 @@ class CatalogStoreTests(unittest.TestCase):
                               },
                               "embedded_metadata": {**comicinfo, "number": "2"}},
             }
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: [
                 ParsedFile(str(first), first.name, ".cbr", "Supergirl Woman of Tomorrow", issue="1", year=2021),
@@ -374,7 +375,7 @@ class CatalogStoreTests(unittest.TestCase):
             comics, manga = base / "comics", base / "manga"
             comics.mkdir()
             manga.mkdir()
-            store = CatalogStore(base / "catalog.db")
+            store = open_store(self, base / "catalog.db")
             comics_id = store.register_root(str(comics), True)
             manga_id = store.register_root(str(manga), False)
             schedule = store.scan_schedule()
@@ -395,7 +396,7 @@ class CatalogStoreTests(unittest.TestCase):
             root = Path(folder) / "comics"
             child = root / "publisher"
             child.mkdir(parents=True)
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             store.register_root(str(root), True)
 
             with self.assertRaisesRegex(ValueError, "cannot overlap"):
@@ -408,7 +409,7 @@ class CatalogStoreTests(unittest.TestCase):
             imported = root / "Absolute Flash (2025) #018 - Now You See Me.cbz"
             existing.write_bytes(b"existing")
             imported.write_bytes(b"imported")
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
 
             existing_parsed = ParsedFile(
                 str(existing), existing.name, ".cbz", "Absolute Flash",
@@ -459,7 +460,7 @@ class CatalogStoreTests(unittest.TestCase):
                 ParsedFile(str(comic), comic.name, ".cbz", "Example", issue=str(index), year=2024)
                 for index, comic in enumerate(comics, 1)
             ]
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: parsed, lambda item: {
                 "parsed": item.__dict__, "lookup_identity": item.__dict__,
@@ -477,12 +478,12 @@ class CatalogStoreTests(unittest.TestCase):
             job = store.claim_metadata_enrichment_job()
             self.assertEqual(job["canonical_title"], "Example")
             store.finish_metadata_enrichment_job(int(job["id"]), "complete", "metron")
-            reopened = CatalogStore(root / "catalog.db")
+            reopened = open_store(self, root / "catalog.db")
             self.assertEqual(reopened.metadata_enrichment_summary()["complete"], 1)
 
     def test_metadata_summary_exposes_provider_cooldown_for_honest_progress(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             store.record_metadata_provider_outcome(
                 "gcd", "Grand Comics Database asked Flipparr to pause.", 180
             )
@@ -493,7 +494,7 @@ class CatalogStoreTests(unittest.TestCase):
 
     def test_same_title_provider_runs_remain_distinct_and_are_retry_safe(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             first = store.ensure_provider_series_run(
                 "gcd", "137831", "Farmhand", 2018, "Image"
             )
@@ -537,7 +538,7 @@ class CatalogStoreTests(unittest.TestCase):
                 ParsedFile(str(old_file), old_file.name, ".cbz", "Batman", issue="1", year=1940),
                 ParsedFile(str(new_file), new_file.name, ".cbz", "Batman", issue="1", year=2025),
             ]
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: parsed, lambda item: {
                 "parsed": item.__dict__, "lookup_identity": item.__dict__,
@@ -565,7 +566,7 @@ class CatalogStoreTests(unittest.TestCase):
                 ParsedFile(str(first), first.name, ".cbz", "Birthright", issue="1", year=2014),
                 ParsedFile(str(later), later.name, ".cbz", "Birthright", issue="31", year=2021),
             ]
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: parsed, lambda item: {
                 "parsed": item.__dict__, "lookup_identity": item.__dict__,
@@ -588,7 +589,7 @@ class CatalogStoreTests(unittest.TestCase):
             first = root / "Birthright 001 (2014).cbz"
             later = root / "Birthright 031 (2021).cbz"
             first.write_bytes(b"first")
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
 
             def enrich(item):
                 return {
@@ -696,7 +697,7 @@ class CatalogStoreTests(unittest.TestCase):
                         (str(path),),
                     ).fetchone()["series_run_id"])
 
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan([(2011, "1")])
             run_2011 = run_of(files[(2011, "1")])
             store.apply_issue_list(
@@ -761,7 +762,7 @@ class CatalogStoreTests(unittest.TestCase):
                     "file_cover": None,
                 }
 
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(
                 scan,
@@ -831,7 +832,7 @@ class CatalogStoreTests(unittest.TestCase):
                     "file_cover": None,
                 }
 
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(
                 scan,
@@ -875,7 +876,7 @@ class CatalogStoreTests(unittest.TestCase):
             root = Path(folder)
             comic = root / "Nightwing (2011) #001.cbz"
             comic.write_bytes(b"comic")
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: [
                 ParsedFile(str(comic), comic.name, ".cbz", "Nightwing", issue="1", year=2011),
@@ -924,7 +925,7 @@ class CatalogStoreTests(unittest.TestCase):
     def test_one_download_can_be_recorded_against_many_issues(self):
         """A pack answers several jobs; the download still belongs to one."""
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             now = _utc_now()
             with store._connect() as connection:
                 run_id = int(connection.execute(
@@ -971,7 +972,7 @@ class CatalogStoreTests(unittest.TestCase):
 
     def test_a_profiles_notifications_merge_while_unread_and_are_kept_within_bounds(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             with store._connect() as connection:
                 connection.execute("INSERT INTO users(id, name, role, created_at, updated_at) VALUES (2, 'Sam', 'reader', '', '')")
             first = store.record_notification(1, "arrived", "arrived:run:7", {"runTitle": "Chew", "items": [{"key": "4"}]},
@@ -995,7 +996,7 @@ class CatalogStoreTests(unittest.TestCase):
 
     def test_a_run_whose_rating_lookup_failed_waits_its_turn_with_a_note(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             now = _utc_now()
             with store._connect() as connection:
                 ids = [int(connection.execute(
@@ -1019,7 +1020,7 @@ class CatalogStoreTests(unittest.TestCase):
 
     def test_an_arcs_every_pull_finds_the_reader_who_asked(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             now = _utc_now()
             with store._connect() as connection:
                 connection.execute("INSERT INTO users(id, name, role, created_at, updated_at) VALUES (2, 'Sam', 'reader', ?, ?)", (now, now))
@@ -1039,7 +1040,7 @@ class CatalogStoreTests(unittest.TestCase):
 
     def test_a_profiles_dismissals_are_kept_within_bounds(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             long_key = "job:" + "9" * 300
             store.change_notification_dismissals(1, add=[long_key])
             self.assertEqual(store.notification_dismissals(1), [long_key[:200]])
@@ -1053,7 +1054,7 @@ class CatalogStoreTests(unittest.TestCase):
 
     def test_a_stopped_download_fails_as_stopped_and_the_issue_wants_a_release_again(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             now = _utc_now()
             with store._connect() as connection:
                 run = int(connection.execute(
@@ -1095,7 +1096,7 @@ class CatalogStoreTests(unittest.TestCase):
                 ParsedFile(str(issue), issue.name, ".cbz", "Example", issue="1", year=2014),
                 ParsedFile(str(volume), volume.name, ".cbz", "Example", volume=4, year=2022),
             ]
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: parsed, lambda item: {
                 "parsed": item.__dict__, "lookup_identity": item.__dict__,
@@ -1116,7 +1117,7 @@ class CatalogStoreTests(unittest.TestCase):
 
     def test_collections_hold_runs_many_to_many_and_follow_a_merge(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             keep = int(store.ensure_provider_series_run("gcd", "a", "Saga", 2012, "Image")["id"])
             dupe = int(store.ensure_provider_series_run("gcd", "b", "Saga", 2019, "Image")["id"])
             self.assertNotEqual(keep, dupe)
@@ -1140,7 +1141,7 @@ class CatalogStoreTests(unittest.TestCase):
 
     def test_duplicate_run_merge_preserves_issue_and_request_history(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             target = store.ensure_provider_series_run(
                 "gcd", "birthright-original", "birth right", 2014, "Image Comics"
             )
@@ -1227,7 +1228,7 @@ class CatalogStoreTests(unittest.TestCase):
             comic = root / "Batman 001 (2025).cbz"
             comic.write_bytes(b"comic")
             item = ParsedFile(str(comic), comic.name, ".cbz", "Batman", issue="1", year=2025)
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: [item], lambda parsed: {
                 "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -1263,7 +1264,7 @@ class CatalogStoreTests(unittest.TestCase):
             comic = root / "Batman 001 (2025).cbz"
             comic.write_bytes(b"comic")
             item = ParsedFile(str(comic), comic.name, ".cbz", "Batman", issue="1", year=2025)
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: [item], lambda parsed: {
                 "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -1343,7 +1344,7 @@ class CatalogStoreTests(unittest.TestCase):
     def test_stale_fileless_provider_run_can_be_retired_without_merging_its_catalog(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             stale = store.ensure_provider_series_run(
                 "comic_vine", "796", "Batman", 1940, "DC Comics"
             )
@@ -1419,7 +1420,7 @@ class CatalogStoreTests(unittest.TestCase):
 
     def test_issue_provider_refresh_replaces_stale_identity_without_constraint_error(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             run = store.ensure_provider_series_run(
                 "gcd", "42", "Refresh Example", 2024, "Example Press"
             )
@@ -1437,7 +1438,7 @@ class CatalogStoreTests(unittest.TestCase):
             root = Path(folder)
             comic = root / "Fables.105.(2011).cbz"
             comic.write_bytes(b"first")
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
 
             def result(item):
                 return {
@@ -1467,7 +1468,7 @@ class CatalogStoreTests(unittest.TestCase):
             comic = root / "Example Vol 1.cbz"
             comic.write_bytes(b"broken")
             parsed = ParsedFile(str(comic), comic.name, ".cbz", "Example", volume=1)
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: [parsed], lambda item: {
                 "parsed": item.__dict__, "lookup_identity": item.__dict__, "embedded_metadata": {},
@@ -1496,7 +1497,7 @@ class CatalogStoreTests(unittest.TestCase):
             comic = root / "Example 001.cbz"
             comic.write_bytes(b"broken")
             parsed = ParsedFile(str(comic), comic.name, ".cbz", "Example", issue="1", year=2024)
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: [parsed], lambda item: {
                 "parsed": item.__dict__, "lookup_identity": item.__dict__, "embedded_metadata": {},
@@ -1530,7 +1531,7 @@ class CatalogStoreTests(unittest.TestCase):
             comic.write_bytes(b"broken")
             parsed = ParsedFile(str(comic), comic.name, ".cbz", "Example", issue="1", year=2024)
             database = root / "catalog.db"
-            store = CatalogStore(database)
+            store = open_store(self, database)
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: [parsed], lambda item: {
                 "parsed": item.__dict__, "lookup_identity": item.__dict__, "embedded_metadata": {},
@@ -1551,7 +1552,7 @@ class CatalogStoreTests(unittest.TestCase):
                     (file_id, "2026-08-28T12:00:00+00:00", "2026-08-28T12:00:00+00:00"),
                 )
 
-            migrated = CatalogStore(database).catalog()["replacementRequests"][0]
+            migrated = open_store(self, database).catalog()["replacementRequests"][0]
             self.assertIsNotNone(migrated["acquisitionRequestId"])
             self.assertEqual(migrated["jobCount"], 1)
             self.assertEqual(migrated["jobs"][0]["status"], "queued")
@@ -1564,7 +1565,7 @@ class CatalogStoreTests(unittest.TestCase):
             comic.write_bytes(b"comic")
             outsider.write_bytes(b"outsider")
             parsed = ParsedFile(str(comic), comic.name, ".cbz", "Example", issue="1")
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: [parsed], lambda item: {
                 "parsed": item.__dict__, "lookup_identity": item.__dict__, "embedded_metadata": {},
@@ -1592,7 +1593,7 @@ class CatalogStoreTests(unittest.TestCase):
                 ParsedFile(str(paths[0]), paths[0].name, ".cbz", "Example Alpha", issue="1", year=2020),
                 ParsedFile(str(paths[1]), paths[1].name, ".cbz", "Example Beta", issue="1", year=2022),
             ]
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: parsed, lambda item: {
                 "parsed": item.__dict__, "lookup_identity": item.__dict__, "embedded_metadata": {},
@@ -1702,7 +1703,7 @@ class CatalogStoreTests(unittest.TestCase):
                     "file_cover": None,
                 }
 
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: parsed, enrich)
             catalog = store.catalog()
@@ -1748,7 +1749,7 @@ class CatalogStoreTests(unittest.TestCase):
                 "Locke & Key: Heaven and Earth",
             )
 
-            reopened = CatalogStore(root / "catalog.db")
+            reopened = open_store(self, root / "catalog.db")
             self.assertEqual(reopened.catalog()["stats"]["series"], 2)
 
     def test_explicit_collection_coverage_creates_collection_owned_issues(self):
@@ -1757,7 +1758,7 @@ class CatalogStoreTests(unittest.TestCase):
             path = root / "southern_bastards_vol2.cbz"
             path.write_bytes(b"collection")
             item = ParsedFile(str(path), path.name, ".cbz", "Southern Bastards", volume=2)
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: [item], lambda parsed: {
                 "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -1790,7 +1791,7 @@ class CatalogStoreTests(unittest.TestCase):
             detail = {"id": 900, "number": "1", "series": {"id": 90, "name": "Synthetic"},
                       "desc": "Source prose needs validation.", "reprints": [{"id": 101, "issue": "Synthetic #1"}]}
             evidence = native_issue_evidence("metron", detail)
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
 
             def enrichment(parsed):
                 return {
@@ -1805,7 +1806,7 @@ class CatalogStoreTests(unittest.TestCase):
 
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: [item], enrichment)
-            reopened = CatalogStore(root / "catalog.db")
+            reopened = open_store(self, root / "catalog.db")
             series = reopened.catalog()["series"][0]
             self.assertFalse(series["issues"][0]["collectionOwned"])
             self.assertEqual(series["editions"][0]["contentsIssueCount"], 0)
@@ -1822,7 +1823,7 @@ class CatalogStoreTests(unittest.TestCase):
             path = root / "example_sampler_vol1.cbz"
             path.write_bytes(b"collection")
             item = ParsedFile(str(path), path.name, ".cbz", "Example", volume=1)
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
 
             def enrichment(parsed):
                 return {
@@ -1863,7 +1864,7 @@ class CatalogStoreTests(unittest.TestCase):
             path = root / "lockeandkey_vol2_headgames.epub"
             path.write_bytes(b"volume")
             parsed = ParsedFile(str(path), path.name, ".epub", "Locke & Key", volume=2)
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: [parsed], lambda item: {
                 "parsed": item.__dict__, "lookup_identity": item.__dict__, "embedded_metadata": {},
@@ -1889,7 +1890,7 @@ class CatalogStoreTests(unittest.TestCase):
             head_games = next(item for item in store.catalog()["series"] if item["id"] == target["id"])
             self.assertEqual(len(head_games["fileDetails"]), 1)
             self.assertTrue(all(issue["collectionOwned"] for issue in head_games["issues"]))
-            reopened = CatalogStore(root / "catalog.db")
+            reopened = open_store(self, root / "catalog.db")
             persisted = next(item for item in reopened.catalog()["series"] if item["id"] == target["id"])
             self.assertEqual(len(persisted["fileDetails"]), 1)
 
@@ -1899,7 +1900,7 @@ class CatalogStoreTests(unittest.TestCase):
             path = root / "example_vol1.cbz"
             path.write_bytes(b"collection")
             item = ParsedFile(str(path), path.name, ".cbz", "Example", volume=1)
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: [item], lambda parsed: {
                 "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -1943,7 +1944,7 @@ class CatalogStoreTests(unittest.TestCase):
             path = root / "Example.cbz"
             path.write_bytes(b"comic")
             item = ParsedFile(str(path), path.name, ".cbz", "Example")
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: [item], lambda parsed: {
                 "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -1983,7 +1984,7 @@ class CatalogStoreTests(unittest.TestCase):
                     "file_cover": None,
                 }
 
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             first = store.begin_scan(str(root), True)
             store.perform_scan(first, lambda *_: parsed, enrich)
             self.assertEqual(len(calls), 2)
@@ -2005,7 +2006,7 @@ class CatalogStoreTests(unittest.TestCase):
             path = root / "Example 001 (2024).cbz"
             path.write_bytes(b"comic")
             item = ParsedFile(str(path), path.name, ".cbz", "Example", issue="1", year=2024)
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: [item], lambda parsed: {
                 "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -2095,7 +2096,7 @@ class CatalogStoreTests(unittest.TestCase):
                     "publication_year": 2025,
                     "url": provider_url,
                 }
-                store = CatalogStore(root / "catalog.db")
+                store = open_store(self, root / "catalog.db")
                 scan = store.begin_scan(str(root), True)
                 store.perform_scan(scan, lambda *_: [item], lambda parsed: {
                     "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -2122,7 +2123,7 @@ class CatalogStoreTests(unittest.TestCase):
                     (expected_provider, expected_id),
                 )
 
-                reopened = CatalogStore(root / "catalog.db")
+                reopened = open_store(self, root / "catalog.db")
                 reopened_catalog = reopened.catalog()["series"][0]["issueCatalog"]
                 self.assertTrue(reopened_catalog["syncReady"])
                 self.assertEqual(reopened_catalog["anchorProviders"], [expected_provider])
@@ -2145,7 +2146,7 @@ class CatalogStoreTests(unittest.TestCase):
             )
             # Reach past the store to leave exactly the shape an old build did:
             # the job moved on, the download row did not.
-            with sqlite3.connect(root / "catalog.db") as raw:
+            with transaction(root / "catalog.db") as raw:
                 raw.execute("UPDATE acquisition_jobs SET status='fulfilled' WHERE id=?", (job_id,))
                 # Read raw: opening a CatalogStore is what runs the backfill,
                 # so the helper cannot observe the state before it.
@@ -2154,7 +2155,7 @@ class CatalogStoreTests(unittest.TestCase):
                 ).fetchone()
             self.assertEqual(stale[0], "failed")
 
-            reopened = CatalogStore(root / "catalog.db")
+            reopened = open_store(self, root / "catalog.db")
             self.assertIsNone(
                 self._job_download_status(root, job_id),
                 "opening the store must clear a download failure its job has outlived",
@@ -2165,7 +2166,7 @@ class CatalogStoreTests(unittest.TestCase):
         path = root / "Example 001.cbz"
         path.write_bytes(b"comic")
         item = ParsedFile(str(path), path.name, ".cbz", "Example", issue="1")
-        store = CatalogStore(root / "catalog.db")
+        store = open_store(self, root / "catalog.db")
         scan = store.begin_scan(str(root), True)
         store.perform_scan(scan, lambda *_: [item], lambda parsed: {
             "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -2206,7 +2207,7 @@ class CatalogStoreTests(unittest.TestCase):
                 "a provider with no end-year field must not walk a finished run back",
             )
             self.assertEqual(
-                CatalogStore(root / "catalog.db").catalog()["series"][0]["issueCatalog"]["status"],
+                open_store(self, root / "catalog.db").catalog()["series"][0]["issueCatalog"]["status"],
                 "complete",
                 "the coverage claim must survive the same way the badge does",
             )
@@ -2249,14 +2250,14 @@ class CatalogStoreTests(unittest.TestCase):
                 series_id, "gcd", "55", "https://www.comics.org/api/series/55/",
                 [{"number": "1", "provider_id": "101"}], status="complete",
             )
-            with sqlite3.connect(root / "catalog.db") as raw:
+            with transaction(root / "catalog.db") as raw:
                 raw.execute(
                     "UPDATE issue_catalog_status SET run_end_status='unknown', end_year_provider=NULL"
                 )
                 raw.execute("UPDATE schema_info SET version=28")
-            reopened = CatalogStore(root / "catalog.db")
+            reopened = open_store(self, root / "catalog.db")
             self.assertEqual(self._badge(reopened), "completed")
-            with sqlite3.connect(root / "catalog.db") as raw:
+            with transaction(root / "catalog.db") as raw:
                 row = raw.execute(
                     "SELECT run_end_status, end_year, end_year_provider FROM issue_catalog_status"
                 ).fetchone()
@@ -2269,7 +2270,7 @@ class CatalogStoreTests(unittest.TestCase):
         path = root / "Example 001.cbz"
         path.write_bytes(b"comic")
         item = ParsedFile(str(path), path.name, ".cbz", "Example", issue="1")
-        store = CatalogStore(root / "catalog.db")
+        store = open_store(self, root / "catalog.db")
         scan = store.begin_scan(str(root), True)
         store.perform_scan(scan, lambda *_: [item], lambda parsed: {
             "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -2295,14 +2296,14 @@ class CatalogStoreTests(unittest.TestCase):
         return store, series_id, int(request["jobs"][0]["id"])
 
     def _job_download_status(self, root, job_id):
-        for request in CatalogStore(root / "catalog.db").catalog()["requests"]:
+        for request in open_store(self, root / "catalog.db").catalog()["requests"]:
             for job in request["jobs"]:
                 if job["id"] == str(job_id):
                     return job["downloadStatus"]
         return "request-not-in-catalog"
 
     def _job(self, root, job_id):
-        for request in CatalogStore(root / "catalog.db").catalog()["requests"]:
+        for request in open_store(self, root / "catalog.db").catalog()["requests"]:
             for job in request["jobs"]:
                 if job["id"] == str(job_id):
                     return job
@@ -2401,7 +2402,7 @@ class CatalogStoreTests(unittest.TestCase):
             store, series_id, job_id = self._one_wanted_job(root)
             path = root / "Example 002.cbz"
             path.write_bytes(b"comic")
-            with sqlite3.connect(root / "catalog.db") as connection:
+            with transaction(root / "catalog.db") as connection:
                 root_id = connection.execute("SELECT id FROM library_roots").fetchone()[0]
                 file_id = connection.execute(
                     """INSERT INTO files(root_id, path, filename, extension, size_bytes, mtime_ns, fingerprint, parsed_json,
@@ -2413,7 +2414,7 @@ class CatalogStoreTests(unittest.TestCase):
                        VALUES (?, ?, 'Example', 'example', 'issue', '002', 1.0, '{}', 'now')""",
                     (file_id, series_id))
             store.reconcile_acquisition_jobs()
-            with sqlite3.connect(root / "catalog.db") as connection:
+            with transaction(root / "catalog.db") as connection:
                 status = connection.execute("SELECT status FROM acquisition_jobs WHERE id=?", (job_id,)).fetchone()[0]
             self.assertEqual(status, "fulfilled", "the issue is in the library, linked or not")
 
@@ -2474,10 +2475,10 @@ class CatalogStoreTests(unittest.TestCase):
             store.record_acquisition_release_failure(job_id, "k2", "Example 002 (other)", "refused",
                                                      sab_nzo_id=f"getcomics:def456:{job_id}",
                                                      sab_storage="/config/downloads/getcomics/8")
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 connection.execute("UPDATE schema_info SET version=63")
-            reopened = CatalogStore(store.database_path)
-            with sqlite3.connect(reopened.database_path) as connection:
+            reopened = open_store(self, store.database_path)
+            with transaction(reopened.database_path) as connection:
                 self.assertEqual(connection.execute(
                     "SELECT source, sab_nzo_id, sab_storage, local_source FROM acquisition_downloads").fetchone(),
                     ("direct_site", f"direct_site:abc123:{job_id}", "/config/downloads/direct_site/7",
@@ -2656,7 +2657,7 @@ class CatalogStoreTests(unittest.TestCase):
             path = root / "Example 001.cbz"
             path.write_bytes(b"comic")
             item = ParsedFile(str(path), path.name, ".cbz", "Example", issue="1")
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: [item], lambda parsed: {
                 "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -2699,7 +2700,7 @@ class CatalogStoreTests(unittest.TestCase):
                 series_id, "gcd", "55", "https://www.comics.org/api/series/55/",
                 [{"number": "5", "provider_id": "105", "publication_date": str(today - dt.timedelta(days=2)), "publication_year": today.year}],
             )
-            reopened = CatalogStore(root / "catalog.db").catalog()["requests"][0]
+            reopened = open_store(self, root / "catalog.db").catalog()["requests"][0]
             self.assertEqual(reopened["targetIssueCount"], 5)
             self.assertEqual(reopened["wantedIssueCount"], 2)
             self.assertEqual(reopened["jobCount"], 2)
@@ -2713,7 +2714,7 @@ class CatalogStoreTests(unittest.TestCase):
             self.assertEqual(failed["status"], "failed")
             self.assertEqual(failed["error"], "No matching release")
             persisted_job = next(
-                job for job in CatalogStore(root / "catalog.db").catalog()["requests"][0]["jobs"]
+                job for job in open_store(self, root / "catalog.db").catalog()["requests"][0]["jobs"]
                 if job["id"] == str(job_id)
             )
             self.assertEqual(persisted_job["status"], "failed")
@@ -2730,7 +2731,7 @@ class CatalogStoreTests(unittest.TestCase):
                 job_id, "failed-release-key", "Example.002.bad", "Incomplete Usenet post"
             )
             self.assertEqual(failure["failureCount"], 1)
-            reopened_store = CatalogStore(root / "catalog.db")
+            reopened_store = open_store(self, root / "catalog.db")
             self.assertEqual(
                 reopened_store.rejected_acquisition_release_keys(job_id),
                 {"failed-release-key"},
@@ -2747,7 +2748,7 @@ class CatalogStoreTests(unittest.TestCase):
             )
             store.update_acquisition_job(job_id, "fulfilled", "Imported and verified")
             imported_job = next(
-                job for job in CatalogStore(root / "catalog.db").catalog()["requests"][0]["jobs"]
+                job for job in open_store(self, root / "catalog.db").catalog()["requests"][0]["jobs"]
                 if job["id"] == str(job_id)
             )
             self.assertEqual(imported_job["downloadStatus"], "imported")
@@ -2795,7 +2796,7 @@ class CatalogStoreTests(unittest.TestCase):
             path = root / "Example 001.cbz"
             path.write_bytes(b"comic")
             item = ParsedFile(str(path), path.name, ".cbz", "Example", issue="1")
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: [item], lambda parsed: {
                 "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -2867,7 +2868,7 @@ class CatalogStoreTests(unittest.TestCase):
                     "file_health": {"status": "ok"}, "recommendation": recommendation, "file_cover": None,
                 }
 
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: items, enrich)
             series = store.catalog()["series"][0]
@@ -2911,7 +2912,7 @@ class CatalogStoreTests(unittest.TestCase):
                     "file_cover": {"source": "comic file", "url": "/api/file-cover?path=example"},
                 }
 
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: [item], enrich)
             file_id = int(store.catalog()["series"][0]["fileDetails"][0]["id"])
@@ -2990,7 +2991,7 @@ class CatalogStoreTests(unittest.TestCase):
                     "recommendation": None, "file_cover": None,
                 }
 
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: items, enrich)
             file_id = int(store.catalog()["series"][0]["fileDetails"][0]["id"])
@@ -3017,7 +3018,7 @@ class CatalogStoreTests(unittest.TestCase):
                 path.write_bytes(b"comic")
                 items.append(ParsedFile(str(path), path.name, ".cbz", "Alex + Ada", volume=1))
 
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: items, lambda parsed: {
                 "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -3047,7 +3048,7 @@ class CatalogStoreTests(unittest.TestCase):
                 path.write_bytes(b"comic")
                 items.append(ParsedFile(str(path), path.name, ".cbz", "Alex + Ada", volume=1))
 
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             titles = iter(("Alex + Ada", "Alex and Ada: The Complete Collection"))
             store.perform_scan(scan, lambda *_: items, lambda parsed: {
@@ -3083,7 +3084,7 @@ class CatalogStoreTests(unittest.TestCase):
                     "recommendation": None, "file_cover": None,
                 }
 
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: items, enrich)
             file_id = int(store.catalog()["series"][0]["fileDetails"][0]["id"])
@@ -3106,7 +3107,7 @@ class CatalogStoreTests(unittest.TestCase):
             path = root / "adafterdeathhc.cbz"
             path.write_bytes(b"comic")
             item = ParsedFile(str(path), path.name, ".cbz", "adafterdeathhc", volume=1)
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: [item], lambda parsed: {
                 "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -3153,7 +3154,7 @@ class CatalogStoreTests(unittest.TestCase):
             path = root / "Absolute Example 001 (2025).cbz"
             path.write_bytes(b"comic")
             parsed = ParsedFile(str(path), path.name, ".cbz", "Absolute Example", issue="1", year=2025)
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: [parsed], lambda item: {
                 "parsed": item.__dict__, "lookup_identity": item.__dict__, "file_health": {"status": "ok"},
@@ -3200,7 +3201,7 @@ class CatalogStoreTests(unittest.TestCase):
                     "embedded_metadata": {}, "recommendation": None, "file_cover": None,
                 }
 
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             first = store.begin_scan(str(root), True)
             store.perform_scan(first, lambda *_: [parsed_file()], enrich)
             item = store.catalog()["inbox"][0]
@@ -3214,7 +3215,7 @@ class CatalogStoreTests(unittest.TestCase):
 
     def test_provider_cache_round_trips_hits_and_remembered_misses(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             store.provider_cache_put("gcd:abc:/series/1/", "gcd", saved_at=1000.0, data={"id": 1})
             store.provider_cache_put("gcd:abc:/issue/9/", "gcd", saved_at=1000.0, status=404)
 
@@ -3230,7 +3231,7 @@ class CatalogStoreTests(unittest.TestCase):
     def test_provider_cache_writes_one_row_rather_than_the_whole_cache(self):
         """Rewriting every entry per miss is what this table replaced."""
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             for index in range(50):
                 store.provider_cache_put(
                     f"gcd:abc:/issue/{index}/", "gcd", saved_at=1000.0, data={"id": index}
@@ -3245,7 +3246,7 @@ class CatalogStoreTests(unittest.TestCase):
 
     def test_provider_cache_load_and_prune_respect_the_cutoff(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             store.provider_cache_put("gcd:abc:/old/", "gcd", saved_at=100.0, data={"a": 1})
             store.provider_cache_put("gcd:abc:/new/", "gcd", saved_at=900.0, data={"a": 2})
 
@@ -3256,7 +3257,7 @@ class CatalogStoreTests(unittest.TestCase):
 
     def test_importing_the_retired_cache_file_never_overwrites_newer_rows(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             store.provider_cache_put("gcd:abc:/series/1/", "gcd", saved_at=900.0, data={"v": "new"})
 
             imported = store.provider_cache_import([
@@ -3271,7 +3272,7 @@ class CatalogStoreTests(unittest.TestCase):
     def test_provider_retry_reports_the_wait_that_is_actually_outstanding(self):
         """A flat minute made a 15s cooldown stall enrichment for 60."""
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
 
             # Nothing recorded: nothing is waiting, so the default stands.
             self.assertEqual(store.metadata_provider_retry_seconds(["gcd"]), 60)
@@ -3305,14 +3306,14 @@ class JournalModeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "library.db"
             with patch.object(catalog_store.sqlite3, "sqlite_version_info", (3, 53, 4)):
-                store = CatalogStore(path)
+                store = open_store(self, path)
             self.assertEqual(store.journal_mode, "WAL")
             store.register_root(folder, True)
             store.close()   # a restart: switching the mode needs the file to itself
             with patch.object(catalog_store.sqlite3, "sqlite_version_info", (3, 40, 1)):
-                reopened = CatalogStore(path)
+                reopened = open_store(self, path)
             self.assertEqual(reopened.journal_mode, "DELETE")
-            with sqlite3.connect(path) as connection:
+            with transaction(path) as connection:
                 self.assertEqual(connection.execute("PRAGMA journal_mode").fetchone()[0].upper(), "DELETE")
                 self.assertEqual(connection.execute("SELECT COUNT(*) FROM library_roots").fetchone()[0], 1)
 
@@ -3332,7 +3333,7 @@ class CatalogSlugGroupTests(unittest.TestCase):
             root.mkdir()
             comic = root / "Ice Cream Man 001.cbz"
             comic.write_bytes(b"comic")
-            store = CatalogStore(base / "catalog.db")
+            store = open_store(self, base / "catalog.db")
 
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: [
@@ -3363,7 +3364,7 @@ class JobsAwaitingReleaseTests(unittest.TestCase):
             path = root / "Example 001.cbz"
             path.write_bytes(b"comic")
             item = ParsedFile(str(path), path.name, ".cbz", "Example", issue="1")
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: [item], lambda parsed: {
                 "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -3403,7 +3404,7 @@ class JobsAwaitingReleaseTests(unittest.TestCase):
 
     def test_another_request_s_jobs_are_not_returned(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             self.assertEqual(store.acquisition_jobs_awaiting_release(9999), [])
 
 
@@ -3415,7 +3416,7 @@ class WholeBacklogAwaitingReleaseTests(unittest.TestCase):
             path = root / "Example 001.cbz"
             path.write_bytes(b"comic")
             item = ParsedFile(str(path), path.name, ".cbz", "Example", issue="1")
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             scan = store.begin_scan(str(root), True)
             store.perform_scan(scan, lambda *_: [item], lambda parsed: {
                 "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -3484,7 +3485,7 @@ class ReplacementScopeTests(unittest.TestCase):
                     "file_cover": None,
                 }
 
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             files = [parsed_for(n) for n in (1, 2, 3)]
             store.perform_scan(
                 store.begin_scan(str(root), True), lambda *_: files, inventory
@@ -3534,7 +3535,7 @@ class UpcomingIsNotMissingTests(unittest.TestCase):
             path = root / "Example 001.cbz"
             path.write_bytes(b"comic")
             item = ParsedFile(str(path), path.name, ".cbz", "Example", issue="1")
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             store.perform_scan(
                 store.begin_scan(str(root), True), lambda *_: [item], lambda parsed: {
                     "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -3581,7 +3582,7 @@ class FailedReleasesAreSearchedAgainTests(unittest.TestCase):
         path = root / "Example 001.cbz"
         path.write_bytes(b"comic")
         item = ParsedFile(str(path), path.name, ".cbz", "Example", issue="1")
-        store = CatalogStore(root / "catalog.db")
+        store = open_store(self, root / "catalog.db")
         store.perform_scan(
             store.begin_scan(str(root), True), lambda *_: [item], lambda parsed: {
                 "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -3666,7 +3667,7 @@ class RebuildSeriesRunTests(unittest.TestCase):
         path = root / "Example 002.cbz"
         path.write_bytes(b"comic")
         item = ParsedFile(str(path), path.name, ".cbz", "Example", issue="2")
-        store = CatalogStore(root / "catalog.db")
+        store = open_store(self, root / "catalog.db")
         store.perform_scan(
             store.begin_scan(str(root), True), lambda *_: [item], lambda parsed: {
                 "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -3720,7 +3721,7 @@ class RebuildSeriesRunTests(unittest.TestCase):
 
     def test_an_unknown_run_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             with self.assertRaisesRegex(ValueError, "not found"):
                 store.rebuild_series_run(9999)
 
@@ -3739,7 +3740,7 @@ class LibrarySortDataTests(unittest.TestCase):
             ParsedFile(str(root / name), name, ".cbz", name.split(" ")[0], issue="1")
             for name in names
         ]
-        store = CatalogStore(root / "catalog.db")
+        store = open_store(self, root / "catalog.db")
         store.perform_scan(
             store.begin_scan(str(root), True), lambda *_: items, lambda parsed: {
                 "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -3777,7 +3778,7 @@ class IssueFileCoverTests(unittest.TestCase):
         path = root / "Example 002.cbz"
         path.write_bytes(b"comic")
         item = ParsedFile(str(path), path.name, ".cbz", "Example", issue="2")
-        store = CatalogStore(root / "catalog.db")
+        store = open_store(self, root / "catalog.db")
         store.perform_scan(
             store.begin_scan(str(root), True), lambda *_: [item], lambda parsed: {
                 "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -3815,7 +3816,7 @@ class IssueFileCoverTests(unittest.TestCase):
             store = self._store_with(
                 Path(folder), {"url": "/api/file-cover?path=example.cbz"},
             )
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 file_id = int(connection.execute("SELECT id FROM files").fetchone()[0])
             store.set_file_cover_preference(file_id, "upload")
             owned = [i for i in self._issues(store) if i["directOwned"]]
@@ -3843,7 +3844,7 @@ class WrongLanguageIsFlaggedTests(unittest.TestCase):
         path = root / filename
         path.write_bytes(b"comic")
         item = ParsedFile(str(path), path.name, ".cbz", "Example", issue="2")
-        store = CatalogStore(root / "catalog.db")
+        store = open_store(self, root / "catalog.db")
         store.perform_scan(
             store.begin_scan(str(root), True), lambda *_: [item], lambda parsed: {
                 "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -3914,7 +3915,7 @@ class WrongLanguageIsFlaggedTests(unittest.TestCase):
         path = root / filename
         path.write_bytes(b"comic")
         item = ParsedFile(str(path), path.name, ".cbz", "Example", issue="2")
-        store = CatalogStore(root / "catalog.db")
+        store = open_store(self, root / "catalog.db")
         store.perform_scan(
             store.begin_scan(str(root), True), lambda *_: [item], lambda parsed: {
                 "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -3929,13 +3930,13 @@ class WrongLanguageIsFlaggedTests(unittest.TestCase):
         return store
 
     def _only_series_run(self, store):
-        with sqlite3.connect(store.database_path) as connection:
+        with transaction(store.database_path) as connection:
             rows = connection.execute("SELECT id FROM series_runs").fetchall()
         self.assertEqual(len(rows), 1, "the fixture should make exactly one run")
         return int(rows[0][0])
 
     def _issue_titles(self, store):
-        with sqlite3.connect(store.database_path) as connection:
+        with transaction(store.database_path) as connection:
             connection.row_factory = sqlite3.Row
             return [
                 row["title"] for row in connection.execute(
@@ -4009,7 +4010,7 @@ class LibraryFixture(unittest.TestCase):
             (root / name).write_bytes(b"comic")
             parsed.append((ParsedFile(str(root / name), name, ".cbz", "Example", issue=issue), embedded, cover))
         by_path = {item[0].path: (item[1], item[2]) for item in parsed}
-        store = CatalogStore(root / "catalog.db")
+        store = open_store(self, root / "catalog.db")
         store.preferred_language = preferred_language
         store.perform_scan(
             store.begin_scan(str(root), True),
@@ -4028,11 +4029,11 @@ class LibraryFixture(unittest.TestCase):
         return store
 
     def _run_id(self, store):
-        with sqlite3.connect(store.database_path) as connection:
+        with transaction(store.database_path) as connection:
             return int(connection.execute("SELECT id FROM series_runs").fetchone()[0])
 
     def _file_id(self, store, filename):
-        with sqlite3.connect(store.database_path) as connection:
+        with transaction(store.database_path) as connection:
             return int(connection.execute(
                 "SELECT id FROM files WHERE filename=?", (filename,)
             ).fetchone()[0])
@@ -4197,7 +4198,7 @@ class SeriesCoverPreferenceTests(LibraryFixture):
                 run, "file", file_id=self._file_id(store, "Example 002.cbz"))
             store.set_series_cover_preference(
                 run, "file", file_id=self._file_id(store, "Example 003.cbz"))
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 rows = connection.execute(
                     "SELECT COUNT(*) FROM series_cover_preferences").fetchone()[0]
             self.assertEqual(rows, 1)
@@ -4361,7 +4362,7 @@ class ReadingProgressTests(LibraryFixture):
             store = self._three_files(Path(folder))
             first = self._file_id(store, "Example 001.cbz")
             store.set_reading_progress(first, 3, 24, "sig-a", user_id=ADMIN_USER_ID)
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 connection.execute("UPDATE files SET present=0 WHERE id=?", (first,))
             self.assertEqual(store.recent_reading(user_id=ADMIN_USER_ID), [])
             # Still remembered, so putting the file back resumes it.
@@ -4514,7 +4515,7 @@ class ReadingProgressTests(LibraryFixture):
             store = self._three_files(Path(folder))
             issue = int(store.catalog()["series"][0]["issues"][0]["id"])
             store.set_rating("issue", issue, 5, user_id=ADMIN_USER_ID)
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 connection.execute("PRAGMA foreign_keys = ON")
                 connection.execute("DELETE FROM issues WHERE id=?", (issue,))
                 left = connection.execute("SELECT COUNT(*) FROM issue_ratings").fetchone()[0]
@@ -4577,7 +4578,7 @@ class ReadingProgressTests(LibraryFixture):
             self.assertEqual(store.reading_progress_for_run(run + 1000, user_id=ADMIN_USER_ID), {})
 
     def _scanned_signature(self, store, file_id):
-        with sqlite3.connect(store.database_path) as connection:
+        with transaction(store.database_path) as connection:
             return connection.execute(
                 "SELECT printf('%x-%x', mtime_ns, size_bytes) FROM files WHERE id=?", (file_id,)
             ).fetchone()[0]
@@ -4587,7 +4588,7 @@ class ReadingProgressTests(LibraryFixture):
             store = self._three_files(Path(folder))
             first = self._file_id(store, "Example 001.cbz")
             store.set_reading_progress(first, 3, 24, "sig-a", user_id=ADMIN_USER_ID)
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 connection.execute("PRAGMA foreign_keys = ON")
                 connection.execute("DELETE FROM files WHERE id=?", (first,))
             self.assertIsNone(store.reading_progress(first, user_id=ADMIN_USER_ID), "no row pointing at nothing")
@@ -4610,7 +4611,7 @@ class ReaderProfileTests(LibraryFixture):
             path = store.database_path
             # The library as schema 48 left it: personal tables keyed by what
             # was read, no profiles at all.
-            with sqlite3.connect(path) as connection:
+            with transaction(path) as connection:
                 connection.executescript(f"""
                     DROP TABLE reading_progress; DROP TABLE issue_ratings; DROP TABLE series_run_ratings;
                     DROP TABLE user_prefs; DROP TABLE users;
@@ -4630,12 +4631,12 @@ class ReaderProfileTests(LibraryFixture):
                     INSERT INTO series_run_ratings VALUES ({run}, 3, 't4');
                     UPDATE schema_info SET version=48;
                 """)
-            migrated = CatalogStore(path)
+            migrated = open_store(self, path)
             kept = path.with_name(f"{path.name}.pre-v{catalog_store.SCHEMA_VERSION}")
             self.assertTrue(kept.is_file(), "the library as it was, kept first")
-            with sqlite3.connect(kept) as copy:
+            with transaction(kept) as copy:
                 self.assertEqual(copy.execute("SELECT version FROM schema_info").fetchone()[0], 48, "as it was")
-            with sqlite3.connect(path) as connection:
+            with transaction(path) as connection:
                 rows = connection.execute(
                     "SELECT user_id, file_id, page, panel, page_count, file_signature, finished_at, updated_at "
                     "FROM reading_progress ORDER BY file_id"
@@ -4653,7 +4654,7 @@ class ReaderProfileTests(LibraryFixture):
             self.assertEqual(migrated.user(ADMIN_USER_ID)["role"], "admin")
             self.assertEqual(migrated.reading_progress(first, user_id=ADMIN_USER_ID)["page"], 4)
             # And once is once: a second start changes nothing.
-            again = CatalogStore(path)
+            again = open_store(self, path)
             self.assertEqual(len(again.recent_reading(user_id=ADMIN_USER_ID)), 2)
             self.assertEqual(again.catalog()["series"][0]["yourRating"], 3)
 
@@ -4665,13 +4666,13 @@ class ReaderProfileTests(LibraryFixture):
             path = store.database_path
             copies = lambda: sorted(p.name for p in path.parent.glob(f"{path.name}.pre-v*"))  # noqa: E731
             self.assertEqual(copies(), [], "a new library needs no copy")
-            CatalogStore(path)
+            open_store(self, path)
             self.assertEqual(copies(), [], "nor does opening the same schema again")
             for older in (61, 62, 63):
                 (path.parent / f"{path.name}.pre-v{older}").write_bytes(b"older copy")
-            with sqlite3.connect(path) as connection:
+            with transaction(path) as connection:
                 connection.execute("UPDATE schema_info SET version=63")
-            CatalogStore(path)
+            open_store(self, path)
             names = copies()
             self.assertIn(f"{path.name}.pre-v{catalog_store.SCHEMA_VERSION}", names)
             self.assertEqual(len(names), CatalogStore.PRE_UPGRADE_COPIES_KEPT, "the oldest beyond the last few are gone")
@@ -4701,7 +4702,7 @@ class ReaderProfileTests(LibraryFixture):
         with tempfile.TemporaryDirectory() as folder:
             store = self._three_files(Path(folder))
             path = store.database_path
-            with sqlite3.connect(path) as connection:
+            with transaction(path) as connection:
                 connection.executescript(
                     """
                     CREATE TABLE duplicate_resolutions_77 (
@@ -4718,9 +4719,9 @@ class ReaderProfileTests(LibraryFixture):
                     UPDATE schema_info SET version=77;
                     """
                 )
-            reopened = CatalogStore(path)
+            reopened = open_store(self, path)
             self.assertEqual(reopened.pending_set_asides(), [])
-            with sqlite3.connect(path) as connection:
+            with transaction(path) as connection:
                 self.assertEqual(connection.execute("SELECT state FROM duplicate_resolutions").fetchall(), [("done",)])
                 with self.assertRaises(sqlite3.IntegrityError):
                     connection.execute("UPDATE duplicate_resolutions SET state='maybe'")
@@ -4732,13 +4733,13 @@ class ReaderProfileTests(LibraryFixture):
         with tempfile.TemporaryDirectory() as folder:
             store = self._three_files(Path(folder))
             path = store.database_path
-            with sqlite3.connect(path) as connection:
+            with transaction(path) as connection:
                 connection.execute("UPDATE schema_info SET version=?", (catalog_store.SCHEMA_VERSION + 5,))
                 connection.execute("DROP TABLE notifications")
                 connection.execute("PRAGMA journal_mode=DELETE")
             before = path.read_bytes()
             with self.assertRaises(catalog_store.CatalogNewerThanBuild) as refused:
-                CatalogStore(path)
+                open_store(self, path)
             self.assertEqual(refused.exception.stored, catalog_store.SCHEMA_VERSION + 5)
             self.assertIn("newer Flipparr", str(refused.exception))
             self.assertEqual(path.read_bytes(), before, "not a byte of it changed")
@@ -4765,18 +4766,18 @@ class ReaderProfileTests(LibraryFixture):
                              "a finished comic counts whole, a started one to its page; the admin's reading is not Sam's")
             self.assertEqual([item["fileId"] for item in activity["history"]], [str(second), str(first)], "newest first")
             # A library from before pictures (49) gains the columns.
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 connection.execute("ALTER TABLE users DROP COLUMN avatar_updated_at")
                 connection.execute("ALTER TABLE users DROP COLUMN avatar_source")
                 connection.execute("UPDATE schema_info SET version=49")
-            self.assertIsNone(CatalogStore(store.database_path).user(sam)["avatar"])
+            self.assertIsNone(open_store(self, store.database_path).user(sam)["avatar"])
 
     def test_a_readers_request_waits_and_is_decided_once(self):
         with tempfile.TemporaryDirectory() as folder:
             store = self._three_files(Path(folder))
             sam = self._reader(store)
             run = store.catalog()["series"][0]["id"]
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 before = [connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
                           for table in ("acquisition_requests", "acquisition_jobs")]
                 monitored = connection.execute("SELECT monitoring_status FROM series_runs WHERE id=?", (run,)).fetchone()[0]
@@ -4787,7 +4788,7 @@ class ReaderProfileTests(LibraryFixture):
                              ("pending", "pending", "Sam", {"year": 2024}))
             again, new = store.create_member_request(sam, "run", f"run:{run}", "Example", {"seriesId": run})
             self.assertEqual((again["id"], new), (asked["id"], False), "asking twice is one request")
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 after = [connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
                          for table in ("acquisition_requests", "acquisition_jobs")]
                 still = connection.execute("SELECT monitoring_status FROM series_runs WHERE id=?", (run,)).fetchone()[0]
@@ -4806,7 +4807,7 @@ class ReaderProfileTests(LibraryFixture):
             # Approved, then fulfilled: available.
             request = store.create_acquisition_request("series", int(run), "either", True)
             store.record_member_request_outcome(asked["id"], acquisition_request_id=int(request["id"]), series_run_id=int(run))
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 connection.execute("UPDATE acquisition_requests SET status='fulfilled' WHERE id=?", (int(request["id"]),))
             self.assertEqual(store.member_request(asked["id"])["state"], "available")
             # Declined, with a reason; each reader sees their own; a removed reader's go with them.
@@ -4863,7 +4864,7 @@ class ReaderProfileTests(LibraryFixture):
             sam = self._reader(store)
             store.create_member_request(sam, "run", "run:1", "Example", {"seriesId": 1})
             # The table as schema 52 made it, with its CHECK on kind.
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 sql = connection.execute("SELECT sql FROM sqlite_master WHERE name='member_requests'").fetchone()[0]
                 old = sql.replace("kind TEXT NOT NULL,", "kind TEXT NOT NULL CHECK(kind IN ('run', 'collection', 'discover_run', 'discover_issues')),", 1)
                 old = old.replace("-- Validated in Python (MEMBER_REQUEST_KINDS); no CHECK, so a\n                    -- new kind is not a table rebuild.\n", "")
@@ -4873,11 +4874,11 @@ class ReaderProfileTests(LibraryFixture):
                 connection.execute("DROP TABLE member_requests_now")
                 connection.execute("UPDATE schema_info SET version=54")
                 self.assertIn("kind IN (", connection.execute("SELECT sql FROM sqlite_master WHERE name='member_requests'").fetchone()[0])
-            reopened = CatalogStore(store.database_path)
+            reopened = open_store(self, store.database_path)
             self.assertEqual([r["title"] for r in reopened.member_requests()], ["Example"], "kept")
             arc, created = reopened.create_member_request(sam, "discover_arc", "discover:arc:metron:482", "Hush", {"arcId": "482"})
             self.assertEqual((arc["kind"], created), ("discover_arc", True))
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 self.assertNotIn("kind IN (", connection.execute("SELECT sql FROM sqlite_master WHERE name='member_requests'").fetchone()[0])
 
     def test_a_new_profile_is_given_a_colour_nobody_else_has(self):
@@ -4903,10 +4904,10 @@ class ReaderProfileTests(LibraryFixture):
                 store.update_user(locked["id"], switchLock="fingerprint")
             # A library from before the choice (50): a PIN was asked for when a
             # profile had one, and the admin's password when it had none.
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 connection.execute("ALTER TABLE users DROP COLUMN switch_lock")
                 connection.execute("UPDATE schema_info SET version=50")
-            reopened = CatalogStore(store.database_path)
+            reopened = open_store(self, store.database_path)
             self.assertEqual({user["name"]: user["switchLock"] for user in reopened.list_users()},
                              {"Admin": "password", "Pat": "pin", "Sam": "open"})
             self.assertEqual(reopened.update_user(open_["id"], switchLock="password")["switchLock"], "password")
@@ -4933,7 +4934,7 @@ class ReaderProfileTests(LibraryFixture):
             store.delete_user(sam)
             self.assertIsNone(store.user(sam))
             self.assertEqual(store.reading_progress(first, user_id=ADMIN_USER_ID)["page"], 10)
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 left = connection.execute("SELECT COUNT(*) FROM reading_progress WHERE user_id=?", (sam,)).fetchone()[0]
                 prefs = connection.execute("SELECT COUNT(*) FROM user_prefs WHERE user_id=?", (sam,)).fetchone()[0]
             self.assertEqual((left, prefs), (0, 0))
@@ -5014,7 +5015,7 @@ class ReadingListTests(LibraryFixture):
             (root / name).write_bytes(b"comic")
             parsed.append(ParsedFile(str(root / name), name, ".cbz", title, issue=issue))
         by_path = {item.path: item for item in parsed}
-        store = CatalogStore(root / "catalog.db")
+        store = open_store(self, root / "catalog.db")
         store.perform_scan(store.begin_scan(str(root), True), lambda *_: list(parsed), lambda p: {
             "parsed": p.__dict__, "lookup_identity": p.__dict__, "embedded_metadata": {},
             "file_health": {"status": "ok"},
@@ -5027,7 +5028,7 @@ class ReadingListTests(LibraryFixture):
     def _ids(self, store):
         """(run id, {number: issue id}, {number: file id}) by title."""
         out = {}
-        with sqlite3.connect(store.database_path) as connection:
+        with transaction(store.database_path) as connection:
             for run_id, title in connection.execute("SELECT id, canonical_title FROM series_runs"):
                 issues = dict(connection.execute("SELECT issue_number, id FROM issues WHERE series_run_id=?", (run_id,)))
                 files = dict(connection.execute(
@@ -5079,7 +5080,7 @@ class ReadingListTests(LibraryFixture):
             store = self._two_runs(Path(folder))
             ids = self._ids(store)
             batman, gotham = ids["Batman"], ids["Batman: Gotham Knights"]
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 connection.executemany(
                     "INSERT INTO issue_provider_ids(issue_id, provider, provider_id, updated_at) VALUES (?, ?, ?, 'now')",
                     [(batman[1]["608"], "gcd", "g608"), (batman[1]["608"], "metron", "m608"), (gotham[1]["1"], "comic_vine", "cgk1")])
@@ -5114,7 +5115,7 @@ class ReadingListTests(LibraryFixture):
             self.assertTrue(store.reading_list_meta(list_id)["shared"])
             household = store.create_reading_list("Household", source="manual")
             self.assertIsNone(household["ownerId"])
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 connection.execute("PRAGMA foreign_keys=ON")
                 connection.execute("DELETE FROM users WHERE id=?", (sam,))
             self.assertEqual([entry["name"] for entry in store.reading_lists_overview()], ["Household"],
@@ -5126,24 +5127,24 @@ class ReadingListTests(LibraryFixture):
             batman = self._ids(store)["Batman"][0]
             made = store.create_run_collection("Bat shelf", [batman])
             arc, _ = self._hush(store)
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 for column in ("owner_user_id", "shared", "backdrop_file_id", "backdrop_member",
                                "backdrop_source", "backdrop_signature"):
                     connection.execute(f"ALTER TABLE run_collections DROP COLUMN {column}")
                 connection.execute("ALTER TABLE reading_lists DROP COLUMN sort_mode")
                 connection.execute("UPDATE schema_info SET version=62")
-            reopened = CatalogStore(store.database_path)
+            reopened = open_store(self, store.database_path)
             kept = reopened.run_collection(int(made["id"]))
             self.assertEqual((kept["ownerId"], kept["shared"], kept["runIds"]), (None, False, [str(batman)]))
             self.assertEqual(reopened.reading_list_meta(int(arc["id"]))["sortMode"], "custom", "every arc keeps its order")
             self.assertIsNone(reopened.run_collection_backdrop_preference(int(made["id"])))
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 self.assertEqual(connection.execute("SELECT version FROM schema_info").fetchone()[0], catalog_store.SCHEMA_VERSION)
 
     def test_a_profiles_collection_names_are_its_own(self):
         with tempfile.TemporaryDirectory() as folder:
             store = self._two_runs(Path(folder))
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 sam = connection.execute(
                     "INSERT INTO users(name, role, created_at, updated_at) VALUES ('Sam', 'reader', 'x', 'x')").lastrowid
                 kit = connection.execute(
@@ -5162,14 +5163,14 @@ class ReadingListTests(LibraryFixture):
         with tempfile.TemporaryDirectory() as folder:
             store = self._two_runs(Path(folder))
             arc, _ = self._hush(store)
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 connection.execute("ALTER TABLE reading_lists DROP COLUMN owner_user_id")
                 connection.execute("ALTER TABLE reading_lists DROP COLUMN shared")
                 connection.execute("UPDATE schema_info SET version=61")
-            reopened = CatalogStore(store.database_path)
+            reopened = open_store(self, store.database_path)
             meta = reopened.reading_list_meta(int(arc["id"]))
             self.assertEqual((meta["ownerId"], meta["shared"]), (None, False), "every arc saved before is the household's")
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 self.assertEqual(connection.execute("SELECT version FROM schema_info").fetchone()[0], catalog_store.SCHEMA_VERSION)
 
     def test_an_arc_read_by_release_date_serves_its_issues_by_cover_date(self):
@@ -5209,14 +5210,14 @@ class ReadingListTests(LibraryFixture):
             self.assertEqual(store.remove_reading_list_items(list_id, [ids[1]]), 1)
             self.assertEqual([(i["number"], i["position"]) for i in store.reading_list(list_id)["items"]],
                              [("610", 0), ("608", 1), ("1", 2)], "positions close up")
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 self.assertIsNotNone(connection.execute(
                     "SELECT removed_at FROM reading_list_items WHERE id=?", (ids[1],)).fetchone()[0], "kept, marked")
             self.assertEqual(store.remove_reading_list_items(list_id, [ids[1]]), 0, "already gone")
             store.delete_reading_list(list_id)
             with self.assertRaises(LookupError):
                 store.reading_list(list_id)
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 self.assertEqual(connection.execute("SELECT COUNT(*) FROM reading_list_items").fetchone()[0], 0)
 
     def test_a_refresh_keeps_our_order_adds_after_the_neighbour_and_leaves_the_removed_out(self):
@@ -5250,7 +5251,7 @@ class ReadingListTests(LibraryFixture):
             store = self._two_runs(Path(folder))
             arc, ids = self._hush(store)
             list_id = int(arc["id"])
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 connection.execute("PRAGMA foreign_keys = ON")
                 connection.execute("DELETE FROM issues WHERE id=?", (ids["Batman: Gotham Knights"][1]["1"],))
             items = store.reading_list(list_id)["items"]
@@ -5272,7 +5273,7 @@ class ReadingListTests(LibraryFixture):
             list_id = arc["id"]
             f608, f610 = ids["Batman"][2]["608"], ids["Batman"][2]["610"]
             sam = store.create_user("Sam")["id"]
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 mtime, size = connection.execute("SELECT mtime_ns, size_bytes FROM files WHERE id=?", (f608,)).fetchone()
             store.set_reading_progress(f608, 3, 24, f"{mtime:x}-{size:x}", user_id=ADMIN_USER_ID)
             store.set_reading_progress(f610, 1, 24, "old-sig", user_id=sam)
@@ -5292,12 +5293,12 @@ class ReadingListTests(LibraryFixture):
     def test_a_library_from_before_story_arcs_gains_the_tables_on_opening(self):
         with tempfile.TemporaryDirectory() as folder:
             store = self._three_files(Path(folder))
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 connection.execute("DROP TABLE reading_list_items")
                 connection.execute("DROP TABLE reading_lists")
                 connection.execute("UPDATE schema_info SET version=56")
-            reopened = CatalogStore(store.database_path)
-            with sqlite3.connect(store.database_path) as connection:
+            reopened = open_store(self, store.database_path)
+            with transaction(store.database_path) as connection:
                 self.assertEqual(connection.execute("SELECT version FROM schema_info").fetchone()[0], catalog_store.SCHEMA_VERSION)
                 names = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             self.assertLessEqual({"reading_lists", "reading_list_items"}, names)
@@ -5306,12 +5307,12 @@ class ReadingListTests(LibraryFixture):
     def test_a_library_from_before_collections_gains_the_tables_on_opening(self):
         with tempfile.TemporaryDirectory() as folder:
             store = self._three_files(Path(folder))
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 connection.execute("DROP TABLE run_collection_items")
                 connection.execute("DROP TABLE run_collections")
                 connection.execute("UPDATE schema_info SET version=59")
-            reopened = CatalogStore(store.database_path)
-            with sqlite3.connect(store.database_path) as connection:
+            reopened = open_store(self, store.database_path)
+            with transaction(store.database_path) as connection:
                 self.assertEqual(connection.execute("SELECT version FROM schema_info").fetchone()[0], catalog_store.SCHEMA_VERSION)
             self.assertEqual(reopened.run_collections(), [])
             self.assertEqual(reopened.catalog()["runCollections"], [])
@@ -5319,11 +5320,11 @@ class ReadingListTests(LibraryFixture):
     def test_a_library_from_before_reading_lists_gains_the_tables_and_keeps_a_merged_runs_entries(self):
         with tempfile.TemporaryDirectory() as folder:
             store = self._three_files(Path(folder))
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 for table in ("series_run_bookmarks", "reading_list_bookmarks", "run_collection_bookmarks"):
                     connection.execute(f"DROP TABLE {table}")
                 connection.execute("UPDATE schema_info SET version=60")
-            reopened = CatalogStore(store.database_path)
+            reopened = open_store(self, store.database_path)
             self.assertEqual(reopened.reading_list_entries(1), {"runs": [], "arcs": [], "collections": []})
             keep = int(reopened.ensure_provider_series_run("gcd", "x", "Saga", 2012, "Image")["id"])
             dupe = int(reopened.ensure_provider_series_run("gcd", "y", "Saga", 2019, "Image")["id"])
@@ -5337,11 +5338,11 @@ class ReadingListTests(LibraryFixture):
     def test_a_library_from_before_hand_taken_releases_gains_the_column(self):
         with tempfile.TemporaryDirectory() as folder:
             store = self._three_files(Path(folder))
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 connection.execute("ALTER TABLE acquisition_downloads DROP COLUMN taken_by_hand")
                 connection.execute("UPDATE schema_info SET version=58")
-            CatalogStore(store.database_path)
-            with sqlite3.connect(store.database_path) as connection:
+            open_store(self, store.database_path)
+            with transaction(store.database_path) as connection:
                 columns = {row[1] for row in connection.execute("PRAGMA table_info(acquisition_downloads)")}
                 self.assertIn("taken_by_hand", columns)
                 self.assertEqual(connection.execute("SELECT version FROM schema_info").fetchone()[0], catalog_store.SCHEMA_VERSION)
@@ -5350,14 +5351,14 @@ class ReadingListTests(LibraryFixture):
         with tempfile.TemporaryDirectory() as folder:
             store = self._two_runs(Path(folder))
             arc, _ = self._hush(store)
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 # The table as schema 57 made it: no backdrop columns.
                 connection.execute("CREATE TABLE lists57 AS SELECT id, name, description, cover, source, provider, provider_arc_id, source_url, source_name, created_by, created_at, updated_at, refreshed_at FROM reading_lists")
                 connection.execute("PRAGMA foreign_keys = OFF")
                 connection.execute("DROP TABLE reading_lists")
                 connection.execute("ALTER TABLE lists57 RENAME TO reading_lists")
                 connection.execute("UPDATE schema_info SET version=57")
-            reopened = CatalogStore(store.database_path)
+            reopened = open_store(self, store.database_path)
             self.assertEqual([entry["name"] for entry in reopened.reading_lists_overview()], ["Hush"], "kept")
             self.assertIsNone(reopened.reading_list_backdrop_preference(int(arc["id"])))
 
@@ -5392,7 +5393,7 @@ class IssueFileCountTests(LibraryFixture):
 
     def test_a_library_with_nothing_scanned_says_nothing(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             self.assertEqual(store.issue_file_counts_by_run(), {})
 
 
@@ -5490,15 +5491,15 @@ class PagePanelTests(LibraryFixture):
             store = self._three_files(root)
             file_id = self._file_id(store, "Example 001.cbz")
             store.set_page_panels(file_id, "p1.jpg", "sig", "manual", [{"x": 0, "y": 0, "w": 1, "h": 1}], True)
-            with sqlite3.connect(root / "catalog.db") as raw:
+            with transaction(root / "catalog.db") as raw:
                 raw.execute("DROP INDEX IF EXISTS page_panels_hash")
                 for column in ("page_hash", "page_dhash", "fixed_by"):
                     raw.execute(f"ALTER TABLE page_panels DROP COLUMN {column}")
                 raw.execute("DROP TABLE page_panel_history")
                 raw.execute("UPDATE schema_info SET version=64")
-            reopened = CatalogStore(root / "catalog.db")
+            reopened = open_store(self, root / "catalog.db")
             self.assertEqual(reopened.page_panels(file_id, "p1.jpg")["source"], "manual", "the fix came through")
-            with sqlite3.connect(root / "catalog.db") as raw:
+            with transaction(root / "catalog.db") as raw:
                 self.assertIn("page_hash", {row[1] for row in raw.execute("PRAGMA table_info(page_panels)")})
                 self.assertEqual(raw.execute("SELECT version FROM schema_info").fetchone()[0], catalog_store.SCHEMA_VERSION)
 
@@ -5509,7 +5510,7 @@ class PagePanelTests(LibraryFixture):
             file_id = self._file_id(store, "Example 001.cbz")
             store.set_page_panels(file_id, "p1.jpg", "sig", "auto", [{"x": 0, "y": 0, "w": 1, "h": 0.5}], True)
             store.set_page_panels(file_id, "p1.jpg", "sig", "manual", [{"x": 0, "y": 0, "w": 1, "h": 1}], True)
-            with sqlite3.connect(root / "catalog.db") as raw:
+            with transaction(root / "catalog.db") as raw:
                 raw.execute("PRAGMA foreign_keys = OFF")
                 raw.execute("ALTER TABLE page_panel_history RENAME TO old")
                 raw.execute("""CREATE TABLE page_panel_history (
@@ -5520,10 +5521,10 @@ class PagePanelTests(LibraryFixture):
                                SELECT id, file_id, page_member, file_signature, source, panels_json, segmented, recorded_at, replaced_by, reason FROM old""")
                 raw.execute("DROP TABLE old")
                 raw.execute("UPDATE schema_info SET version=65")
-            reopened = CatalogStore(root / "catalog.db")
+            reopened = open_store(self, root / "catalog.db")
             history = reopened.page_panel_history(file_id, "p1.jpg")
             self.assertEqual([(h["source"], h["replacedBy"]) for h in history], [("auto", "manual")], "the rows came along")
-            with sqlite3.connect(root / "catalog.db") as raw:
+            with transaction(root / "catalog.db") as raw:
                 columns = {row[1]: row for row in raw.execute("PRAGMA table_info(page_panel_history)")}
                 self.assertEqual(columns["file_id"][3], 0, "file_id may now be NULL")
                 self.assertIn("page_hash", columns)
@@ -5571,9 +5572,9 @@ class PagePanelTests(LibraryFixture):
             store.set_page_panels(file_id, "p1.jpg", "sig", "vlm", [], False)
             store.set_page_panels(file_id, "p2.jpg", "sig", "vlm", [{"x": 0, "y": 0, "w": 1, "h": 0.5}, {"x": 0, "y": 0.5, "w": 1, "h": 0.5}], True)
             store.set_page_panels(file_id, "p3.jpg", "sig", "model", [], False)
-            with sqlite3.connect(root / "catalog.db") as raw:
+            with transaction(root / "catalog.db") as raw:
                 raw.execute("UPDATE schema_info SET version=45")
-            reopened = CatalogStore(root / "catalog.db")
+            reopened = open_store(self, root / "catalog.db")
             self.assertIsNone(reopened.page_panels(file_id, "p1.jpg"), "asked once more, under the new rule")
             self.assertIsNone(reopened.page_panels(file_id, "p2.jpg"), "a grid believed on coverage alone")
             self.assertEqual(reopened.page_panels(file_id, "p3.jpg")["source"], "model", "not the model's rows: those were never sent")
@@ -5587,9 +5588,9 @@ class PagePanelTests(LibraryFixture):
             store.set_page_panels(file_id, "p1.jpg", "sig", "vlm", whole, True)
             store.set_page_panels(file_id, "p2.jpg", "sig", "vlm", [{"x": 0, "y": 0, "w": 1, "h": 0.66}], True)
             store.set_page_panels(file_id, "p3.jpg", "sig", "vlm", [], False)
-            with sqlite3.connect(root / "catalog.db") as raw:
+            with transaction(root / "catalog.db") as raw:
                 raw.execute("UPDATE schema_info SET version=46")
-            reopened = CatalogStore(root / "catalog.db")
+            reopened = open_store(self, root / "catalog.db")
             self.assertEqual(reopened.page_panels(file_id, "p1.jpg")["panels"], whole, "a full reading stands")
             self.assertIsNone(reopened.page_panels(file_id, "p2.jpg"), "two thirds of a page is not a reading")
             self.assertEqual(reopened.page_panels(file_id, "p3.jpg")["source"], "vlm", "an answer with no panels is not a short one")
@@ -5765,7 +5766,7 @@ class ReplacementStaysItsOwnRequestTests(unittest.TestCase):
             return ParsedFile(str(path), path.name, ".cbz", "Example", issue=str(number))
 
         files = [parsed_for(n) for n in numbers]
-        store = CatalogStore(root / "catalog.db")
+        store = open_store(self, root / "catalog.db")
         store.perform_scan(
             store.begin_scan(str(root), True), lambda *_: files, lambda parsed: {
                 "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -5952,7 +5953,7 @@ class UnfollowSeriesTests(unittest.TestCase):
         path = root / "Example 001.cbz"
         path.write_bytes(b"comic")
         item = ParsedFile(str(path), path.name, ".cbz", "Example", issue="1")
-        store = CatalogStore(root / "catalog.db")
+        store = open_store(self, root / "catalog.db")
         store.perform_scan(
             store.begin_scan(str(root), True), lambda *_: [item], lambda parsed: {
                 "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -5986,13 +5987,13 @@ class UnfollowSeriesTests(unittest.TestCase):
     def test_unfollowing_stops_the_searching(self):
         with tempfile.TemporaryDirectory() as folder:
             store, run_id = self._followed_run(Path(folder))
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 open_before = connection.execute(
                     "SELECT COUNT(*) FROM acquisition_requests WHERE status='open'"
                 ).fetchone()[0]
             self.assertGreater(open_before, 0, "following should have opened a request")
             store.stop_series_monitoring(run_id)
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 still_open = connection.execute(
                     "SELECT COUNT(*) FROM acquisition_requests WHERE status='open'"
                 ).fetchone()[0]
@@ -6036,7 +6037,7 @@ class UnfollowCollectionTests(unittest.TestCase):
             path = root / f"{title} 001.cbz"
             path.write_bytes(b"comic")
             items.append(ParsedFile(str(path), path.name, ".cbz", title, issue="1"))
-        store = CatalogStore(root / "catalog.db")
+        store = open_store(self, root / "catalog.db")
         store.perform_scan(
             store.begin_scan(str(root), True), lambda *_: items, lambda parsed: {
                 "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -6061,7 +6062,7 @@ class UnfollowCollectionTests(unittest.TestCase):
         )
 
     def _refreshes(self, store, run_id):
-        with sqlite3.connect(store.database_path) as connection:
+        with transaction(store.database_path) as connection:
             return connection.execute(
                 "SELECT COUNT(*) FROM series_monitor_refreshes WHERE series_run_id=?",
                 (run_id,),
@@ -6078,7 +6079,7 @@ class UnfollowCollectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             store, family_id, _ = self._collection(Path(folder))
             store.stop_collection_monitoring(family_id)
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 still_open = connection.execute(
                     "SELECT COUNT(*) FROM acquisition_requests WHERE status='open'"
                 ).fetchone()[0]
@@ -6139,7 +6140,7 @@ class PullOneIssueTests(unittest.TestCase):
         path = root / "Example 001.cbz"
         path.write_bytes(b"comic")
         item = ParsedFile(str(path), path.name, ".cbz", "Example", issue="1")
-        store = CatalogStore(root / "catalog.db")
+        store = open_store(self, root / "catalog.db")
         store.perform_scan(
             store.begin_scan(str(root), True), lambda *_: [item], lambda parsed: {
                 "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -6217,8 +6218,8 @@ class PullOneIssueTests(unittest.TestCase):
             store, run_id = self._run(root)
             store.create_acquisition_request("series", run_id, issue_numbers=["3"])
             # The monitor is seeded on open, so a fresh store is the check.
-            reopened = CatalogStore(root / "catalog.db")
-            with sqlite3.connect(reopened.database_path) as connection:
+            reopened = open_store(self, root / "catalog.db")
+            with transaction(reopened.database_path) as connection:
                 rows = connection.execute(
                     "SELECT COUNT(*) FROM series_monitor_refreshes WHERE series_run_id=?",
                     (run_id,),
@@ -6243,8 +6244,8 @@ class PullOneIssueTests(unittest.TestCase):
             store.reconcile_acquisition_jobs()
             self.assertEqual(self._numbers(self._request(store, request["id"])), ["2", "3", "4"],
                              "a followed run must still pick up newly listed issues")
-            reopened = CatalogStore(root / "catalog.db")
-            with sqlite3.connect(reopened.database_path) as connection:
+            reopened = open_store(self, root / "catalog.db")
+            with transaction(reopened.database_path) as connection:
                 rows = connection.execute(
                     "SELECT COUNT(*) FROM series_monitor_refreshes WHERE series_run_id=?",
                     (run_id,),
@@ -6261,13 +6262,13 @@ class PullOneIssueTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             store, run_id = self._run(root)
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 connection.execute(
                     "UPDATE issues SET cover=? WHERE series_run_id=? AND issue_number='2'",
                     ("https://example.invalid/two.jpg", run_id),
                 )
             series = next(
-                item for item in CatalogStore(root / "catalog.db").catalog()["series"]
+                item for item in open_store(self, root / "catalog.db").catalog()["series"]
                 if int(item["id"]) == run_id
             )
             self.assertIn("two.jpg", series["cover"] or "")
@@ -6277,13 +6278,13 @@ class PullOneIssueTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             store, run_id = self._run(root, file_cover="/api/file-cover?path=own.cbz")
-            with sqlite3.connect(store.database_path) as connection:
+            with transaction(store.database_path) as connection:
                 connection.execute(
                     "UPDATE issues SET cover=? WHERE series_run_id=?",
                     ("https://example.invalid/provider.jpg", run_id),
                 )
             series = next(
-                item for item in CatalogStore(root / "catalog.db").catalog()["series"]
+                item for item in open_store(self, root / "catalog.db").catalog()["series"]
                 if int(item["id"]) == run_id
             )
             self.assertNotIn("provider.jpg", series["cover"] or "",
@@ -6427,7 +6428,7 @@ class MangaRunTests(unittest.TestCase):
 
     def test_a_manga_run_is_not_joined_to_a_comic_of_the_same_name(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             comic = store.ensure_provider_series_run("metron", "1", "Berserk", 1995, "Dark Horse Comics")
             manga = store.ensure_provider_series_run(
                 "comic_vine", "2", "Berserk", 1996, "Dark Horse Manga", run_format="manga")
@@ -6437,7 +6438,7 @@ class MangaRunTests(unittest.TestCase):
 
     def test_a_run_can_be_told_it_is_manga(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             run = store.ensure_provider_series_run("comic_vine", "3", "Berserk", 2003, "Dark Horse Comics")
             self.assertEqual(store.set_series_format(int(run["id"]), "manga")["format"], "manga")
             self.assertEqual(self._format(store, run["id"]), "manga")
@@ -6470,7 +6471,7 @@ class IssueProviderIdTests(unittest.TestCase):
 
     def test_every_catalog_that_knows_the_issue_is_returned(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             issue_id = self._seed(store, {"metron": "901", "comic_vine": "5507", "gcd": "42"})
             self.assertEqual(store.issue_provider_ids(issue_id), {
                 "metron": "901", "comic_vine": "5507", "gcd": "42",
@@ -6480,12 +6481,12 @@ class IssueProviderIdTests(unittest.TestCase):
         # 132 of the library's issues have no Metron id; that is a blurb we
         # cannot fetch, not an issue that does not exist.
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             self.assertEqual(store.issue_provider_ids(self._seed(store, {})), {})
 
     def test_an_issue_that_is_not_ours_is_a_lookup_error(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.db")
+            store = open_store(self, Path(folder) / "catalog.db")
             with self.assertRaisesRegex(LookupError, "Issue was not found"):
                 store.issue_provider_ids(9999)
 
@@ -6499,7 +6500,7 @@ class SeriesRemovalTests(unittest.TestCase):
             path = root / "Example 001.cbz"
             path.write_bytes(b"comic")
             item = ParsedFile(str(path), path.name, ".cbz", "Example", issue="1")
-            store = CatalogStore(root / "catalog.db")
+            store = open_store(self, root / "catalog.db")
             store.perform_scan(
                 store.begin_scan(str(root), True), lambda *_: [item], lambda parsed: {
                     "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
@@ -6538,14 +6539,14 @@ class _ComicCatalogTestCase(unittest.TestCase):
         for name in names:
             (root / name).write_bytes(b"comic")
         items = [ParsedFile(str(root / name), name, ".cbz", "Example", issue="2" if "002" in name else "1") for name in names]
-        self.store = CatalogStore(root / "catalog.db")
+        self.store = open_store(self, root / "catalog.db")
         self.store.perform_scan(self.store.begin_scan(str(root), True), lambda *_: items, lambda parsed: {
             "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__, "embedded_metadata": {},
             "file_health": {"status": "ok"},
             "recommendation": {"title": "Example", "issue": parsed.issue, "record_type": "single_issue", "source": "Test"},
             "file_cover": None,
         })
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             rows = connection.execute(
                 "SELECT files.filename, files.id, l.issue_id FROM files JOIN file_issue_links l ON l.file_id=files.id").fetchall()
         self.file = {name: file_id for name, file_id, _ in rows}
@@ -6554,7 +6555,7 @@ class _ComicCatalogTestCase(unittest.TestCase):
         self.assertEqual(self.issue["Example 001.cbz"], self.issue["Example 001 (digital).cbz"], "one issue, two copies")
 
     def _comic(self, issue_id, user_id=ADMIN_USER_ID):
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             connection.row_factory = sqlite3.Row
             row = connection.execute("SELECT * FROM comic_reading WHERE user_id=? AND subject_kind='issue' AND subject_id=?",
                                      (user_id, issue_id)).fetchone()
@@ -6583,17 +6584,17 @@ class ComicReadingTests(_ComicCatalogTestCase):
         """Step 2c (2026-10-14): a file of an issue writes no row of its own;
         the place is the comic's, and reads back the same."""
         self.store.set_reading_progress(self.a, 3, 6, "sa", user_id=ADMIN_USER_ID)
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM reading_progress").fetchone()[0], 0)
         place = self.store.reading_progress(self.a, user_id=ADMIN_USER_ID)
         self.assertEqual((place["fileId"], place["page"], place["pageCount"]), (str(self.a), 3, 6))
         self.assertEqual(self.store.reading_progress(self.b, user_id=ADMIN_USER_ID)["page"], 3, "the comic's, on either copy")
 
     def test_step_2c_a_file_linked_to_no_comic_still_keeps_its_own_place(self):
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             connection.execute("DELETE FROM file_issue_links WHERE file_id=?", (self.a,))
         self.store.set_reading_progress(self.a, 2, 6, "sa", user_id=ADMIN_USER_ID)
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             self.assertEqual(connection.execute("SELECT page FROM reading_progress WHERE file_id=?", (self.a,)).fetchone()[0], 2)
         self.store.set_reading_progress(self.a, 1, 6, "sa", user_id=ADMIN_USER_ID, at="2000-01-01T00:00:00+00:00")
         self.assertEqual(self.store.reading_progress(self.a, user_id=ADMIN_USER_ID)["page"], 2, "a late save is still older")
@@ -6616,7 +6617,7 @@ class ComicReadingTests(_ComicCatalogTestCase):
 
     def test_a_finished_volume_reads_the_issues_it_collects_and_one_way_only(self):
         issue_one, issue_two = self.issue["Example 001.cbz"], self.issue["Example 002.cbz"]
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             run = connection.execute("SELECT series_run_id FROM issues WHERE id=?", (issue_one,)).fetchone()[0]
             edition = connection.execute(
                 "INSERT INTO editions(series_run_id, edition_key, title, isbns_json, created_at, updated_at) VALUES (?, 'vol-1', 'Vol. 1', '[]', 'now', 'now')",
@@ -6639,7 +6640,7 @@ class ComicReadingTests(_ComicCatalogTestCase):
 
     def test_the_backfill_takes_every_files_place_to_its_comic_hidden_files_included(self):
         issue = self.issue["Example 001.cbz"]
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             connection.execute("DELETE FROM comic_reading")
             connection.executemany(
                 """INSERT INTO reading_progress(user_id, file_id, page, panel, page_count, file_signature, started_at,
@@ -6664,7 +6665,7 @@ class ComicSummaryTests(_ComicCatalogTestCase):
     def test_the_run_counts_issues_not_copies_and_an_issue_read_in_its_second_copy_shows(self):
         issue = self.issue["Example 001.cbz"]
         run = None
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             run = str(connection.execute("SELECT series_run_id FROM issues WHERE id=?", (issue,)).fetchone()[0])
         self.assertEqual(self.store.issue_file_counts_by_run()[run], 2, "two issues, though three files")
         self.store.set_reading_progress(self.b, 7, 8, "sb", finished=True, user_id=ADMIN_USER_ID)
@@ -6683,7 +6684,7 @@ class ComicSummaryTests(_ComicCatalogTestCase):
         self.store.set_reading_progress(self.b, 3, 8, "sb", user_id=ADMIN_USER_ID, at="2026-10-12T09:00:00+00:00")
         recent = self.store.recent_reading(user_id=ADMIN_USER_ID)
         self.assertEqual([(item["fileId"], item["page"]) for item in recent], [(str(self.b), 3)])
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             listing = connection.execute(
                 "INSERT INTO reading_lists(name, created_at, updated_at) VALUES ('Arc', 'now', 'now')").lastrowid
             connection.execute(
@@ -6705,7 +6706,7 @@ class ComicCoverTests(_ComicCatalogTestCase):
     and the run, not to the file it was chosen on."""
 
     def _run_and_issue(self):
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             issue = self.issue["Example 001.cbz"]
             run = connection.execute("SELECT series_run_id FROM issues WHERE id=?", (issue,)).fetchone()[0]
             connection.execute(
@@ -6722,7 +6723,7 @@ class ComicCoverTests(_ComicCatalogTestCase):
 
     def test_a_run_cover_chosen_from_a_replaced_file_shows_through_the_issues_copy_here(self):
         run, _issue = self._run_and_issue()
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             connection.execute(
                 "INSERT INTO series_cover_preferences(series_run_id, source, cover_url, file_id, updated_at) VALUES (?, 'file', NULL, ?, 'now')",
                 (run, self.a))
@@ -6761,12 +6762,12 @@ class PersonalIssueDataTests(_ComicCatalogTestCase):
     what profiles did with an issue -- ratings, reading, a chosen cover."""
 
     def _run_of(self, issue):
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             return connection.execute("SELECT series_run_id FROM issues WHERE id=?", (issue,)).fetchone()[0]
 
     def test_merging_a_duplicate_run_moves_its_issues_ratings_and_reading_and_the_runs_own(self):
         keep = self._run_of(self.issue["Example 001.cbz"])
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             dupe = connection.execute(
                 """INSERT INTO series_runs(canonical_title, canonical_key, created_at, updated_at)
                    VALUES ('Example (dupe)', 'exampledupe', 'now', 'now')""").lastrowid
@@ -6779,7 +6780,7 @@ class PersonalIssueDataTests(_ComicCatalogTestCase):
                    VALUES (?, 'issue', ?, '2026-10-01', '2026-10-02', '2026-10-02', '2026-10-02')""", (ADMIN_USER_ID, gone))
         self.store.merge_series(dupe, keep, allow_provider_conflicts=True)
         issue = self.issue["Example 001.cbz"]
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             self.assertEqual(connection.execute("SELECT rating FROM issue_ratings WHERE issue_id=?", (issue,)).fetchone()[0], 4)
             self.assertEqual(connection.execute("SELECT rating FROM series_run_ratings WHERE series_run_id=?", (keep,)).fetchone()[0], 5)
         self.assertEqual(self._comic(issue)["finished_at"], "2026-10-02", "read, on the issue it merged into")
@@ -6787,14 +6788,14 @@ class PersonalIssueDataTests(_ComicCatalogTestCase):
     def test_where_both_issues_are_rated_the_newer_rating_stands(self):
         # The docstring always said so; the target's stood whatever its date.
         one, two = self.issue["Example 001.cbz"], self.issue["Example 002.cbz"]
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             connection.execute("INSERT INTO issue_ratings(user_id, issue_id, rating, updated_at) VALUES (?, ?, 2, '2026-10-01T00:00:00+00:00')", (ADMIN_USER_ID, one))
             connection.execute("INSERT INTO issue_ratings(user_id, issue_id, rating, updated_at) VALUES (?, ?, 5, '2026-10-05T00:00:00+00:00')", (ADMIN_USER_ID, two))
             connection.execute("INSERT INTO issue_cover_preferences(issue_id, source, cover_url, updated_at) VALUES (?, 'file', NULL, '2026-10-06T00:00:00+00:00')", (one,))
             connection.execute("INSERT INTO issue_cover_preferences(issue_id, source, cover_url, updated_at) VALUES (?, 'provider', 'x', '2026-10-02T00:00:00+00:00')", (two,))
         with self.store._write_lock, self.store._connect() as connection:
             self.store._move_personal_issue_data(connection, one, two)
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             ratings = connection.execute("SELECT issue_id, rating FROM issue_ratings").fetchall()
             covers = connection.execute("SELECT issue_id, source FROM issue_cover_preferences").fetchall()
         self.assertEqual(ratings, [(two, 5)], "the target's rating was newer: it stands, the older goes")
@@ -6802,14 +6803,14 @@ class PersonalIssueDataTests(_ComicCatalogTestCase):
 
     def test_a_rebuild_never_deletes_an_issue_someone_rated_or_read(self):
         run = self._run_of(self.issue["Example 001.cbz"])
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             lonely = connection.execute(
                 "INSERT INTO issues(series_run_id, issue_number, created_at, updated_at) VALUES (?, '9', 'now', 'now')", (run,)).lastrowid
             connection.execute("INSERT INTO issue_ratings(user_id, issue_id, rating, updated_at) VALUES (?, ?, 3, 'now')", (ADMIN_USER_ID, lonely))
             bare = connection.execute(
                 "INSERT INTO issues(series_run_id, issue_number, created_at, updated_at) VALUES (?, '10', 'now', 'now')", (run,)).lastrowid
         self.store.rebuild_series_run(run)
-        with sqlite3.connect(self.store.database_path) as connection:
+        with transaction(self.store.database_path) as connection:
             left = {row[0] for row in connection.execute("SELECT id FROM issues WHERE series_run_id=?", (run,))}
         self.assertIn(lonely, left, "kept: someone rated it")
         self.assertNotIn(bare, left, "an issue nobody touched is still pruned")
@@ -6848,7 +6849,7 @@ class CatalogGenerationTests(LibraryFixture):
                 store.catalog("en", rater_id=ADMIN_USER_ID)
             finally:
                 connection.set_trace_callback(store._note_statement)
-            with sqlite3.connect(store.database_path) as raw:
+            with transaction(store.database_path) as raw:
                 tables = {row[0] for row in raw.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             read -= {"sqlite_master"}
             self.assertEqual(read - CatalogStore.CATALOG_TABLES, set(),
@@ -6880,7 +6881,7 @@ class StagingInUseTests(LibraryFixture):
         with tempfile.TemporaryDirectory() as folder:
             store = self._three_files(Path(folder))
             now = _utc_now()
-            with sqlite3.connect(store.database_path) as raw:   # no foreign keys: fixture rows
+            with transaction(store.database_path) as raw:   # no foreign keys: fixture rows
                 for job_id, status in ((1, "fulfilled"), (2, "cancelled"), (3, "grabbed"), (4, "failed"), (5, "fulfilled"), (6, "cancelled")):
                     raw.execute("INSERT INTO acquisition_jobs(id, request_id, issue_id, status, created_at, updated_at) VALUES (?, 1, ?, ?, ?, ?)",
                                 (job_id, job_id, status, now, now))
@@ -6905,7 +6906,7 @@ class StoreCloseTests(unittest.TestCase):
 
     def test_short_lived_workers_release_their_connections(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.sqlite3")
+            store = open_store(self, Path(folder) / "catalog.sqlite3")
             seen = []
 
             def read():
@@ -6932,7 +6933,7 @@ class StoreCloseTests(unittest.TestCase):
 
     def test_closing_while_threads_query_does_not_crash_them(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.sqlite3")
+            store = open_store(self, Path(folder) / "catalog.sqlite3")
             with store._connect() as connection:
                 connection.execute("CREATE TABLE race(x INTEGER, y TEXT)")
                 connection.executemany("INSERT INTO race VALUES (?, ?)", [(i, "v" * 40) for i in range(3000)])
@@ -6964,7 +6965,7 @@ class StoreCloseTests(unittest.TestCase):
 
     def test_a_live_threads_connection_is_closed_by_that_thread(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = CatalogStore(Path(folder) / "catalog.sqlite3")
+            store = open_store(self, Path(folder) / "catalog.sqlite3")
             held = threading.Event()
             release = threading.Event()
             kept: list[sqlite3.Connection] = []

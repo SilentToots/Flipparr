@@ -3105,6 +3105,11 @@ def _safe_urlopen(request: urllib.request.Request, *, timeout: float):
             body = exc.read(4096) or b""
         except Exception:  # noqa: BLE001 -- an unreadable body is an empty one
             body = b""
+        finally:
+            # The replacement error carries only the bounded copy. Release the
+            # upstream socket even if a caller retains the exception chain.
+            with contextlib.suppress(OSError):
+                exc.close()
         raise urllib.error.HTTPError(
             _redacted_upstream_url(exc.geturl() or request.full_url),
             exc.code,
@@ -19896,7 +19901,7 @@ def system_status() -> dict[str, Any]:
     what went wrong lately. Nothing in it is a secret."""
     store = catalog_store()
     try:
-        with sqlite3.connect(store.database_path) as connection:
+        with contextlib.closing(sqlite3.connect(store.database_path)) as connection:
             schema = connection.execute("SELECT version FROM schema_info").fetchone()[0]
     except sqlite3.Error:
         schema = None
@@ -24606,7 +24611,9 @@ def catalog_health() -> tuple[bool, str]:
     """Whether the catalog answers, for /healthz: a container whose
     database has gone unreadable is not healthy, whatever its port says."""
     try:
-        with sqlite3.connect(f"file:{catalog_database_path()}?mode=ro", uri=True, timeout=2) as connection:
+        with contextlib.closing(
+            sqlite3.connect(f"file:{catalog_database_path()}?mode=ro", uri=True, timeout=2)
+        ) as connection:
             connection.execute("SELECT version FROM schema_info LIMIT 1").fetchone()
         return True, "ok"
     except sqlite3.Error as exc:

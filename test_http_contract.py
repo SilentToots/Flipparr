@@ -23,7 +23,7 @@ import os
 import subprocess
 import sys
 import re
-import sqlite3
+from database_fixtures import transaction
 import tempfile
 import zipfile
 import threading
@@ -69,6 +69,8 @@ def tearDownModule():
     for server in _SERVERS:
         server.close()
         server.task_dispatcher.shutdown(timeout=1)
+    if app._CATALOG_STORE is not None:
+        app._CATALOG_STORE.close()
 
 
 class Response:
@@ -1268,9 +1270,8 @@ class HttpContractTests(unittest.TestCase):
         self.assertEqual(unknown_size.status, 422)
 
     def _series_run(self, store, title: str) -> int:
-        import sqlite3
 
-        with sqlite3.connect(store.database_path) as connection:
+        with transaction(store.database_path) as connection:
             return connection.execute(
                 """INSERT INTO series_runs(canonical_title, canonical_key, format, created_at, updated_at)
                    VALUES (?, ?, 'comic', ?, ?)
@@ -1282,12 +1283,11 @@ class HttpContractTests(unittest.TestCase):
     def _library_file(self, path: Path, run: int | None = None, issue: str | None = None) -> int:
         """A real row in the contract database, so progress can be stored
         against it: the table keys on a file id and cascades from it."""
-        import sqlite3
         import app as app_module
 
         store = app_module.catalog_store()
         stat = path.stat()
-        with sqlite3.connect(store.database_path) as connection:
+        with transaction(store.database_path) as connection:
             connection.execute("PRAGMA foreign_keys = ON")
             root = connection.execute(
                 "INSERT INTO library_roots(path, created_at) VALUES (?, ?)"
@@ -2343,7 +2343,7 @@ class ReaderProfileHttpTests(unittest.TestCase):
         with zipfile.ZipFile(comic, "w") as archive:
             archive.writestr("01.jpg", _png_bytes())
             archive.writestr("02.jpg", _png_bytes())
-        with sqlite3.connect(store.database_path) as connection:
+        with transaction(store.database_path) as connection:
             file_id = connection.execute("SELECT id FROM files WHERE path=?", (str(comic),)).fetchone()[0]
         sam = self._household_with_a_reader()
         admin = self.call("POST", "/api/v1/profiles/switch", {"userId": 1, "pin": "2468"}).cookies
@@ -2420,7 +2420,7 @@ class ReaderProfileHttpTests(unittest.TestCase):
                 info = tarfile.TarInfo(name)
                 info.size = len(data)
                 archive.addfile(info, io.BytesIO(data))
-        with sqlite3.connect(store.database_path) as connection:
+        with transaction(store.database_path) as connection:
             ids = {Path(path).name: file_id for file_id, path in connection.execute("SELECT id, path FROM files")}
         sam = self._household_with_a_reader()
         admin = self.call("POST", "/api/v1/profiles/switch", {"userId": 1, "pin": "2468"}).cookies
@@ -2487,7 +2487,7 @@ class ReaderProfileHttpTests(unittest.TestCase):
         with zipfile.ZipFile(comic, "w") as archive:
             archive.writestr("01.jpg", _png_bytes())
             archive.writestr("02.jpg", _png_bytes())
-        with sqlite3.connect(store.database_path) as connection:
+        with transaction(store.database_path) as connection:
             file_id = connection.execute("SELECT id FROM files WHERE path=?", (str(comic),)).fetchone()[0]
         self.call("PATCH", "/api/v1/me", {"pin": "2468"})
         app.save_auth_config({"method": "forms", "username": "owner", "password": "the admin password"})
@@ -2543,7 +2543,7 @@ class ReaderProfileHttpTests(unittest.TestCase):
             archive.writestr("01.jpg", _png_bytes())
             archive.writestr("02.jpg", _png_bytes())
             archive.writestr("03.jpg", _png_bytes())
-        with sqlite3.connect(store.database_path) as connection:
+        with transaction(store.database_path) as connection:
             file_id = connection.execute("SELECT id FROM files WHERE path=?", (str(comic),)).fetchone()[0]
             # As a rescan would record it, so its place is not stale and the
             # run's and the arc's reading maps have an entry to pin.
@@ -2624,7 +2624,7 @@ class ReaderProfileHttpTests(unittest.TestCase):
     def test_the_server_keeps_what_each_device_downloaded(self):
         store, run = self._library_of_one_run()
         root = Path(os.environ["COMICARR_DATABASE"]).parent / "library"
-        with sqlite3.connect(store.database_path) as connection:
+        with transaction(store.database_path) as connection:
             file_id = connection.execute("SELECT id FROM files WHERE path=?", (str(root / "Example 001.cbz"),)).fetchone()[0]
         sam = self._household_with_a_reader()
         token = self.header(self.app_call("POST", "/api/v1/profiles/switch", {"userId": sam}), "Flipparr-Session")
@@ -2751,7 +2751,7 @@ class ReaderProfileHttpTests(unittest.TestCase):
         self.call("POST", f"/api/v1/member-requests/{other['id']}/decline", {"reason": "Not now"}, cookies=admin_cookies)
         # Two issues of the run Sam asked for arrive, one from a pack.
         long_ago = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)).isoformat()
-        with sqlite3.connect(os.environ["COMICARR_DATABASE"]) as connection:
+        with transaction(os.environ["COMICARR_DATABASE"]) as connection:
             jobs = []
             for number in ("4", "5"):
                 issue = connection.execute(
@@ -3212,7 +3212,7 @@ class ReaderProfileHttpTests(unittest.TestCase):
         lengths = lambda: {p["name"]: p["pinLength"] for p in self.call("GET", "/api/v1/profiles").json()["profiles"]}
         self.assertEqual(lengths(), {"Admin": 4, "Sam": None}, "a tap needs no digits")
         # A PIN from before lengths were kept is learned when it is entered right.
-        with sqlite3.connect(os.environ["COMICARR_DATABASE"]) as connection:
+        with transaction(os.environ["COMICARR_DATABASE"]) as connection:
             connection.execute("UPDATE users SET pin_length=NULL WHERE id=1")
         self.assertEqual(lengths()["Admin"], None)
         self.assertEqual(self.call("POST", "/api/v1/profiles/switch", {"userId": 1, "pin": "0000"}).status, 403)
