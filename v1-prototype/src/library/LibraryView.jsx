@@ -18,38 +18,8 @@ import { useViewer } from "../viewer.js";
 import { AlphaRail } from "./AlphaRail.jsx";
 import { RecommendedView } from "./RecommendedView.jsx";
 import { ArcGrid, CollectionCard, Ownership, SeriesList, publicationState } from "./cards.jsx";
-import { ArrowRight, BookOpen, Books, Check, CheckCircle, FolderOpen, ListBullets, ListNumbers, MagnifyingGlass, Plus, UploadSimple, WarningCircle, X } from "@phosphor-icons/react";
+import { ArrowRight, BookOpen, Books, Check, CheckCircle, FolderOpen, ListBullets, ListNumbers, MagnifyingGlass, Plus, UploadSimple, X } from "@phosphor-icons/react";
 import { Host, useManages, useReadable } from "../host.js";
-
-// Shown only when the server cannot be reached ("Showing sample comics"):
-// invented titles and publishers, and no cover art -- Flipparr ships no
-// comics or publishers' artwork (2026-10-03).
-export const DEMO_SERIES = [
-  {
-    id: "sample-starlight-couriers", title: "Starlight Couriers", year: "2024", publisher: "Sample Press",
-    run: "2024 – Ongoing", tags: ["Science fiction"], owned: 3, total: 3,
-    ownership: "Complete to date", format: "Single issues", updated: "Aug 26, 2026", time: "10:14 AM",
-    cover: null, status: "complete",
-  },
-  {
-    id: "sample-hollow-lantern", title: "The Hollow Lantern", year: "2014", publisher: "Sample Press",
-    run: "2014 – 2017", tags: ["Fantasy", "Adventure"], owned: 2, total: 50,
-    ownership: "48 issues missing", format: "Single issues", updated: "Aug 26, 2026", time: "10:02 AM",
-    cover: null, status: "partial",
-  },
-  {
-    id: "sample-ironwood", title: "Ironwood", year: "2008", publisher: "Example Comics",
-    run: "Volume 2", tags: ["Horror", "Volume"], owned: 1, total: 1,
-    ownership: "Volume owned", format: "EPUB volume", updated: "Aug 26, 2026", time: "9:58 AM",
-    cover: null, status: "complete",
-  },
-  {
-    id: "sample-night-shift", title: "Night Shift", year: "2014", publisher: "Example Comics",
-    run: "Volume 2", tags: ["Crime", "Volume"], owned: 1, total: 1,
-    ownership: "Needs a metadata fix", format: "CBZ volume", updated: "Aug 26, 2026", time: "9:41 AM",
-    cover: null, status: "warning",
-  },
-];
 
 export function familyRepresentsSeries(family) {
   const runs = family?.runs || [];
@@ -260,10 +230,11 @@ export function LibraryLoadingSkeleton({ scan = null, view = "grid" }) {
   </div>;
 }
 
-// A catalog that has not arrived yet, as opposed to a backend that could not
-// supply one: offline keeps its own fallback rather than a spinner that never ends.
-export function catalogPending(catalog, backendStatus) {
-  return !catalog && backendStatus !== "offline";
+// A catalog that has not arrived yet. Out of reach is still "not yet": the
+// app is reconnecting and says so under the header, and an empty library's
+// words here would be false.
+export function catalogPending(catalog) {
+  return !catalog;
 }
 
 export function LibraryViewSheet({ view, onView, sort, onSort, followingOnly, onFollowingOnly, inProgressOnly, onInProgressOnly, groupArcRuns = true, onGroupArcRuns = null, showCollections = true, onShowCollections = null, scopeItems = [], scope, onScope, onClose }) {
@@ -364,7 +335,7 @@ export const COMICS_TABS = [
   { id: "arcs", label: "Story arcs" }, { id: "reading", label: "Reading list" },
 ];
 
-export function LibraryView({ tab = "", onTab, readingList = EMPTY_ENTRIES, onToggleReadingList, onNavigate, onOpenSeries, onOpenCollection, onOpenRunCollection, onNewRunCollection, onOpenList, onImportList, onNewArc, onSearch, onRead, readingVersion, listsVersion = 0, catalog, backendStatus }) {
+export function LibraryView({ tab = "", onTab, readingList = EMPTY_ENTRIES, onToggleReadingList, onNavigate, onOpenSeries, onOpenCollection, onOpenRunCollection, onNewRunCollection, onOpenList, onImportList, onNewArc, onSearch, onRead, readingVersion, listsVersion = 0, catalog }) {
   const libraryViewer = useViewer();
   const libraryAdmin = useManages();
   const hostNotice = useContext(Host)?.notice ?? null;
@@ -388,15 +359,14 @@ export function LibraryView({ tab = "", onTab, readingList = EMPTY_ENTRIES, onTo
   useEffect(() => {
     saveLibraryPrefs({ view, scope, sort, followingOnly, inProgressOnly, groupArcRuns, showCollections });
   }, [view, scope, sort, followingOnly, inProgressOnly, groupArcRuns, showCollections]);
-  const fallbackSeries = backendStatus === "offline" ? DEMO_SERIES : [];
-  const series = useMemo(() => logicalCatalogSeries(catalog, fallbackSeries), [catalog, backendStatus]);
+  const series = useMemo(() => logicalCatalogSeries(catalog), [catalog]);
   const families = useMemo(() => (catalog?.families || []).map((family) => ({ ...family, runCount: family.runs?.length || family.runCount || 0 })), [catalog?.families]);
   const runReading = useRunReading(readingVersion);
   const readingLists = useReadingLists(listsVersion, series);
   const listReading = useListReading(readingVersion);
   // Nothing is drawn until what decides its order is in: the catalog, and
   // for Recent and In progress the reading map as well.
-  const initialLoading = (backendStatus === "loading" && !catalog) || (runReading === null && (sort === "recent" || inProgressOnly))
+  const initialLoading = catalogPending(catalog) || (runReading === null && (sort === "recent" || inProgressOnly))
     || (readingLists === null && groupArcRuns);
   // The server has always reported this; nothing read it, so arriving during a
   // scan showed the "no comics yet" empty state on a library that was filling.
@@ -499,16 +469,16 @@ export function LibraryView({ tab = "", onTab, readingList = EMPTY_ENTRIES, onTo
       {/* Sorted as the Story arcs tab is: the library's sort, "recently read" by a collection's latest run. */}
       {!showLibrary && tab === "collections" ? <AlphaScroller items={sortedCollections} enabled={alphaOn(sortedCollections)}>
         <CollectionsTab cards={sortedCollections}
-        reading={runReading || {}} onOpen={onOpenRunCollection} onRead={onRead} onNew={onNewRunCollection} tools={phone} loading={catalogPending(catalog, backendStatus)} /></AlphaScroller> : null}
+        reading={runReading || {}} onOpen={onOpenRunCollection} onRead={onRead} onNew={onNewRunCollection} tools={phone} loading={catalogPending(catalog)} /></AlphaScroller> : null}
       {!showLibrary && tab === "reading" ? <ReadingListTab items={sortReadingList(readingListItems(readingList, {
           series, lists: readingLists || [], collections: collectionItems, runReading: runReading || {}, listReading: listReading || {},
-        }), sort === "title" ? "title" : "added")} reading={runReading || {}} listReading={listReading || {}} loading={readingList === null || readingLists === null || catalogPending(catalog, backendStatus)}
+        }), sort === "title" ? "title" : "added")} reading={runReading || {}} listReading={listReading || {}} loading={readingList === null || readingLists === null || catalogPending(catalog)}
         onOpen={(item) => item.kind === "collection" ? onOpenRunCollection(item) : item.kind === "arc" ? onOpenList({ ...item, id: item.listId }) : onOpenSeries(item)}
         onRead={onRead} onRemove={(kind, id) => onToggleReadingList?.(kind, id, false)} onBrowse={() => onTab?.("all")} /> : null}
       {!showLibrary && tab === "arcs" ? <AlphaScroller items={displayedLists} enabled={alphaOn(displayedLists)}>
         <ArcsTab lists={displayedLists} reading={listReading} loading={readingLists === null} admin={libraryAdmin} tools={phone}
         onOpen={onOpenList} onRead={onRead} onNew={onNewArc} onImport={onImportList} /></AlphaScroller> : null}
-      {!showLibrary && tab !== "collections" && tab !== "reading" && tab !== "arcs" ? <RecommendedView series={series} catalog={catalog} backendStatus={backendStatus} readingVersion={readingVersion}
+      {!showLibrary && tab !== "collections" && tab !== "reading" && tab !== "arcs" ? <RecommendedView series={series} catalog={catalog} readingVersion={readingVersion}
         onOpenSeries={onOpenSeries} onRead={onRead} onAdd={() => onNavigate("import")}
         // Sorted Recent, not filtered to In progress: what you are reading
         // rises to the top, and no filter is left behind to hide a later search.
@@ -518,7 +488,6 @@ export function LibraryView({ tab = "", onTab, readingList = EMPTY_ENTRIES, onTo
       {initialLoading ? <LibraryLoadingSkeleton view={view} /> : null}
       {!initialLoading && activeScan && !series.length ? <LibraryLoadingSkeleton scan={activeScan} view={view} /> : null}
       {!initialLoading && !(activeScan && !series.length) ? <>
-      {backendStatus === "offline" ? <div className="backend-banner"><WarningCircle size={19} weight="fill" /> Showing sample comics because your library is unavailable.</div> : null}
       {effectiveScope === "families" ? (sortedFamilies.length ? <CollectionGroups families={sortedFamilies} onOpenCollection={onOpenCollection} /> : <CollectionEmpty query={query.trim()} />) : gridItems.length ? <AlphaScroller items={gridItems} enabled={alphaOn(gridItems)}><SeriesList series={gridItems} onOpen={(item) => item.kind === "collection" ? onOpenRunCollection(item) : item.kind === "arc" ? onOpenList({ ...item, id: item.listId }) : item.isCollectionSeries && editionsOn ? onOpenCollection(item.collection) : onOpenSeries(item)} onRead={onRead} reading={gridReading} view={view} /></AlphaScroller> : searching ? <div className="empty-state"><MagnifyingGlass size={35} weight="duotone" /><strong>No comics match “{query.trim()}”</strong><span>{can(libraryViewer, "discover.search") ? "The comic catalogs may have it." : "Try another title or creator."}</span>{can(libraryViewer, "discover.search") ? <button className="ghost-button" onClick={() => onSearch(query)}>Search the catalogs</button> : null}</div> : inProgressOnly ? <div className="empty-state"><BookOpen size={35} weight="duotone" /><strong>Nothing in progress</strong><span>Start a run and it shows up here.</span><button className="ghost-button" onClick={() => setInProgressOnly(false)}>Show all runs</button></div> : followingOnly ? <div className="empty-state"><CheckCircle size={35} weight="duotone" /><strong>No followed runs</strong><span>{libraryAdmin ? "Open any run and choose Follow run to monitor future issues." : "Open any run and choose Request follow to ask for its new issues."}</span><button className="ghost-button" onClick={() => setFollowingOnly(false)}>Show all runs</button></div> : <CatalogEmpty onAdd={() => onNavigate("import")} />}
       </> : null}
       </> : null}

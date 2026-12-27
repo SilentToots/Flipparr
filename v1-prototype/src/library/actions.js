@@ -47,21 +47,24 @@ export function readingContext(catalog, fileId) {
  * `notify(message, tone)` says what happened (the toast). `viewerId` and
  * `ready` load this profile's reading list once it is known. `afterRating`
  * runs after a rating is saved: the web reloads its catalog there.
+ * `reloadReadingList` asks for the list again, after a lost connection.
  */
 export function useReadingActions({ notify, viewerId = null, ready = true, afterRating = null }) {
   const [readingVersion, setReadingVersion] = useState(0);
   const noteReadingChanged = useCallback(() => setReadingVersion((version) => version + 1), []);
   const [readingList, setReadingList] = useState(null);
+  const [listAsked, setListAsked] = useState(0);
+  const reloadReadingList = useCallback(() => setListAsked((count) => count + 1), []);
 
   useEffect(() => {
     if (!ready) return undefined;
     let live = true;
-    setReadingList(null);
+    if (!listAsked) setReadingList(null);
     apiRequest("/api/v1/me/reading-list")
       .then((data) => { if (live) setReadingList(data); })
-      .catch(() => { if (live) setReadingList(EMPTY_ENTRIES); });
+      .catch(() => { if (live) setReadingList((current) => current || EMPTY_ENTRIES); });
     return () => { live = false; };
-  }, [viewerId, ready]);
+  }, [viewerId, ready, listAsked]);
 
   async function toggleReadingList(kind, id, on) {
     const before = readingList;
@@ -129,7 +132,7 @@ export function useReadingActions({ notify, viewerId = null, ready = true, after
 
   return {
     // `readingList` is null until it has loaded: a tab can say it is loading.
-    readingVersion, noteReadingChanged, readingList,
+    readingVersion, noteReadingChanged, readingList, reloadReadingList,
     toggleReadingList, markIssueRead, markRunRead, markRunsRead, markListRead, rateSeries, rateIssue,
   };
 }

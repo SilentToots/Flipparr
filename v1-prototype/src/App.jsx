@@ -59,7 +59,8 @@ import { ContinueBar } from "./frame/ContinueBar.jsx";
 import { usePullToRefresh } from "./frame/pullRefresh.jsx";
 import { PasswordInput } from "./components/PasswordInput.jsx";
 import { readableFile, readingContext, useReadingActions } from "./library/actions.js";
-import { apiRequest, forgetAnswers, lastAnswer, rememberAnswer } from "./api.js";
+import { apiRequest, forgetAnswers, lastAnswer, refusal, rememberAnswer, requestJson } from "./api.js";
+import { useReconnect } from "./reconnect.js";
 import { communityListLine, arcYears, groupOwnerLine, groupsToAddTo, issuesInRange } from "./reading-list.js";
 import { jobHasFailed } from "./nav-counts.js";
 import { agoPhrase, coolingProviders, formatBytes, problemTitle, scanBadge, waitingWork, workerAdvice, workerBadge } from "./system-status.js";
@@ -111,13 +112,7 @@ import { OvernightPanels } from "./settings/overnight-panels.jsx";
 import { VisionModelField } from "./settings/vision-model.jsx";
 import { HeaderContext, PageHeader, SegmentedTabs } from "./frame/header.jsx";
 import { useRefreshOnReturn } from "./refresh-on-return.js";
-import { DEMO_SERIES, LibraryView, catalogPending, logicalCatalogSeries } from "./library/LibraryView.jsx";
-
-const DEMO_META_ITEMS = [
-  { file: "ironwood_vol1.cbz", issue: "Empty archive", detail: "The archive is only 22 bytes and contains no comic pages.", severity: "error", category: "file", code: "empty_archive" },
-  { file: "nightshift_vol1.cbz", issue: "No image pages", detail: "Metadata exists, but the archive has no readable cover or pages.", severity: "error", category: "file", code: "no_image_pages" },
-  { file: "nightshift_vol2.cbz", issue: "Conflicting volume metadata", detail: "The filename and external catalog disagree with ComicInfo.xml.", severity: "warning", category: "metadata", code: "metadata_conflict" },
-];
+import { LibraryView, catalogPending, logicalCatalogSeries } from "./library/LibraryView.jsx";
 
 const ACQUISITION_LABELS = {
   volumes: "Volumes preferred",
@@ -900,7 +895,7 @@ function DiscoverView({
   const openLibraryRun = (item) => item.isCollectionSeries ? onOpenCollection(item.collection) : onOpenSeries(item);
   const openCatalogRun = (run) => setDrawer({ kind: "run", item: run });
 
-  const { allSeries, libraryMatches, collectionMatchCards, arcMatchCards } = useLibraryMatches({ catalog, backendStatus, runCollections, liveQuery });
+  const { allSeries, libraryMatches, collectionMatchCards, arcMatchCards } = useLibraryMatches({ catalog, runCollections, liveQuery });
 
   async function loadReleases() {
     // The skeleton only when there is nothing to show yet; a refresh of
@@ -909,7 +904,9 @@ function DiscoverView({
     try {
       setReleases({ state: "done", data: await apiRequest("/api/v1/discover/releases") });
     } catch (error) {
-      setReleases({ state: "done", data: { available: true, error: error.message } });
+      // Shelves already up stay up; with none, each says it could not be fetched.
+      setReleases((current) => (current.data && !current.data.error ? { state: "done", data: current.data }
+        : { state: "done", data: { available: true, error: error.message } }));
     }
   }
   useEffect(() => {
@@ -932,7 +929,7 @@ function DiscoverView({
     if (cleaned.length < 2 || backendStatus === "offline") {
       setYearRuns(null);
       setDiscovery({ state: "done", results: [], providersChecked: [], providersAnswered: [], fallbacks: [],
-        error: backendStatus === "offline" ? "Library service is unavailable" : "" });
+        error: backendStatus === "offline" ? "Flipparr could not be reached." : "" });
       return;
     }
     setDiscovery({ state: "loading", results: [], error: "", providersChecked: [], providersAnswered: [], fallbacks: [] });
@@ -1003,7 +1000,7 @@ function DiscoverView({
     return result;
   }
 
-  const libraryState = libraryMatchState(catalog, backendStatus, libraryMatches);
+  const libraryState = libraryMatchState(catalog, libraryMatches);
   const data = releases.data || {};
   const picks = useMemo(() => weeklyPicks(data), [data]);
   const { fresh, ownedCount } = splitSearchResults(discovery.results);
@@ -1147,19 +1144,19 @@ function DiscoverView({
         state="ready" issues={picks.issues}
         pulled={pulled} waiting={waiting} onPull={pullIssue} onOpen={(issue) => setDrawer({ kind: "issue", issue })} /> : null}
       <ReleaseShelf title="Latest Releases" date={formatShelfDate(data.latest?.date)}
-        state={shelfState(data.latest, data.available, releases.state === "loading")}
+        state={shelfState(data.latest || data, data.available, releases.state === "loading")}
         issues={data.latest?.issues} error={data.latest?.error || data.error}
         pulled={pulled} waiting={waiting} onPull={pullIssue} onOpen={(issue) => setDrawer({ kind: "issue", issue })}
         onRetry={loadReleases} />
       <ReleaseShelf title="Upcoming Releases" date={formatShelfDate(data.upcoming?.date)}
-        state={shelfState(data.upcoming, data.available, releases.state === "loading")}
+        state={shelfState(data.upcoming || data, data.available, releases.state === "loading")}
         issues={data.upcoming?.issues} error={data.upcoming?.error || data.error}
         pulled={pulled} waiting={waiting} onPull={pullIssue} onOpen={(issue) => setDrawer({ kind: "issue", issue })}
         onRetry={loadReleases} />
       {/* The week before last: a comic is easy to miss by a few days, and by
           the time you look the shelf it was on has moved up. */}
       <ReleaseShelf title="Previous Releases" date={formatShelfDate(data.previous?.date)}
-        state={shelfState(data.previous, data.available, releases.state === "loading")}
+        state={shelfState(data.previous || data, data.available, releases.state === "loading")}
         issues={data.previous?.issues} error={data.previous?.error || data.error}
         pulled={pulled} waiting={waiting} onPull={pullIssue} onOpen={(issue) => setDrawer({ kind: "issue", issue })}
         onRetry={loadReleases} />
@@ -1581,7 +1578,7 @@ function ScanProgress({ scanState, scanProgress }) {
   return <div className={`scan-progress ${scanTotal ? "determinate" : ""}`} aria-live="polite"><span><strong>{scanTotal ? `Scanning comic ${Math.min(scanProcessed + 1, scanTotal)} of ${scanTotal}` : "Finding comic files…"}</strong><small>{scanProgress?.rootTotal > 1 ? `Folder ${scanProgress.rootIndex} of ${scanProgress.rootTotal} · ${scanProgress.rootPath}` : scanTotal ? `${scanProcessed} complete · reading embedded details, cover art, and file health` : "Counting files before the library scan begins"}</small></span><b>{scanTotal ? `${scanPercent}%` : "Starting"}</b><i style={scanTotal ? { width: `${scanPercent}%` } : undefined} /></div>;
 }
 
-function ImportLibraryView({ onNavigate, onStartInventory, onScanLibrary, onUpdateRoot, onRemoveRoot, catalog, backendStatus, scanState, scanProgress }) {
+function ImportLibraryView({ onNavigate, onStartInventory, onScanLibrary, onUpdateRoot, onRemoveRoot, catalog, scanState, scanProgress }) {
   const [path, setPath] = useState("");
   const [recursive, setRecursive] = useState(true);
   const [pickerState, setPickerState] = useState("");
@@ -1613,7 +1610,7 @@ function ImportLibraryView({ onNavigate, onStartInventory, onScanLibrary, onUpda
   }
   return <><PageHeader title="Import library" narrow leading={<button type="button" className="glass-button glass-button--icon" onClick={() => onNavigate("settings", "library")} aria-label="Back to Library settings"><ArrowLeft size={20} /></button>} />
     <ScanProgress scanState={scanState} scanProgress={scanProgress} />
-    {catalogPending(catalog, backendStatus) ? <CatalogLoading title="Loading your library folders…" detail="Checking which folders Flipparr already scans." /> : null}
+    {catalogPending(catalog) ? <CatalogLoading title="Loading your library folders…" detail="Checking which folders Flipparr already scans." /> : null}
     {roots.length ? <section className="library-sources-panel"><header><div><span className="eyebrow">Library folders</span><h2>Your comic sources</h2><p>Each folder is scanned independently. Removing one from Flipparr never deletes or moves its files.</p></div><div className="library-scan-action"><span>Last library scan</span><strong>{lastScan}</strong><button className={`primary-button ${busy ? "loading" : ""}`} onClick={onScanLibrary} disabled={busy}>{busy ? <LoadingSpinner size={19} /> : <ArrowsClockwise size={19} />}{busy ? "Scanning…" : "Scan all folders"}</button></div></header><div className="library-source-list">{roots.map((root) => <article className="library-source" key={root.id}><span className="library-source-icon"><FolderOpen size={22} weight="duotone" /></span><div className="library-source-copy"><strong>{root.path}</strong><span>{root.recursive ? "Includes subfolders" : "Top-level comics only"} · {rootScanLabel(root.last_scan_at)}</span></div><div className="library-source-actions"><button className="ghost-button" disabled={busy} onClick={() => onStartInventory(root.path, Boolean(root.recursive))}><ArrowsClockwise size={16} /> Scan</button><button className="ghost-button" disabled={busy} onClick={() => { setEditingRoot(editingRoot === root.id ? null : root.id); setRootRecursive(Boolean(root.recursive)); }}><PencilSimple size={16} /> Manage</button></div>{editingRoot === root.id ? <div className="library-source-editor"><label className="check-row"><input type="checkbox" checked={rootRecursive} onChange={(event) => setRootRecursive(event.target.checked)} /><span><strong>Include subfolders</strong><small>Apply this setting on future scans</small></span></label><div><button className="secondary-button" onClick={async () => { await onUpdateRoot(root, rootRecursive); setEditingRoot(null); }}>Save setting</button><button className="danger-button" onClick={() => removeRoot(root)}>Remove from Flipparr</button></div><small>To change the folder path, add the new folder below, then remove this source.</small></div> : null}</article>)}</div></section> : null}
     <section className="focused-panel add-panel"><div className="panel-icon"><FolderOpen size={30} weight="duotone" /></div><h2>Add another library folder</h2><p>We’ll inventory the issues and volumes already in this folder, use covers and metadata from the files, and check for damaged archives. Online details can be refreshed after the library is visible.</p><label className="form-field"><span>Library folder</span><div className="path-input"><input value={path} placeholder="/comics-archive" onChange={(event) => setPath(event.target.value)} /><button type="button" onClick={chooseFolder}>Choose folder</button></div>{pickerState ? <small>{pickerState}</small> : null}</label><label className="check-row"><input type="checkbox" checked={recursive} onChange={(event) => setRecursive(event.target.checked)} /><span><strong>Include subfolders</strong><small>Useful when each series has its own folder</small></span></label><div className="safety-note"><ShieldCheck size={22} weight="fill" /><span><strong>Your files stay untouched</strong><small>No files will be renamed, moved, or modified during this scan.</small></span></div><div className="docker-path-note"><HardDrive size={20} /><span><strong>Using Docker?</strong><small>Mount each NAS share into the Flipparr container first, then enter its container path here. Avoid adding a folder inside an existing source.</small></span></div><div className="panel-actions"><button className={`primary-button ${busy ? "loading" : ""}`} disabled={busy || !path.trim()} onClick={() => onStartInventory(path, recursive)}>{busy ? <LoadingSpinner size={19} /> : <UploadSimple size={19} />} {busy ? "Scanning…" : "Import and scan folder"}</button><button className="ghost-button" onClick={() => onNavigate("settings", "library")}>Cancel</button></div></section></>;
 }
@@ -1981,15 +1978,15 @@ function MemberRequestList({ requests, admin, onDecide, focus }) {
 }
 
 // A reader's page: what they asked for and what became of it.
-function MyRequestsView({ catalog, backendStatus, focus, onDecide }) {
-  const loading = catalogPending(catalog, backendStatus);
+function MyRequestsView({ catalog, focus, onDecide }) {
+  const loading = catalogPending(catalog);
   return <><PageHeader title="Requests" />
     {loading ? <CatalogLoading title="Loading your requests…" detail="" />
       : <MemberRequestList requests={catalog?.memberRequests || []} admin={false} onDecide={onDecide} focus={focus} />}
   </>;
 }
 
-function RequestsView({ catalog, backendStatus, focus, onCancelReplacement, onDeletePull, onRefresh, onDecide }) {
+function RequestsView({ catalog, focus, onCancelReplacement, onDeletePull, onRefresh, onDecide }) {
   const [releaseJob, setReleaseJob] = useState(null);
   // Readers' requests come first while any wait: they are the admin's to answer.
   const memberRequests = catalog?.memberRequests || [];
@@ -2083,7 +2080,7 @@ function RequestsView({ catalog, backendStatus, focus, onCancelReplacement, onDe
   }, [focus]);
   const entries = tab === "asks" ? [] : buckets[tab] ?? [];
   const tabCopy = PULL_LIST_COPY[tab] ?? PULL_LIST_COPY.wanted;
-  const loading = catalogPending(catalog, backendStatus);
+  const loading = catalogPending(catalog);
   const tabs = [
     ...(memberRequests.length ? [{ id: "asks", label: "Requests", count: loading ? null : <b>{pendingAsks}</b> }] : []),
     ...PULL_LIST_TABS.filter(({ id }) => id !== "failed" || tabCount(buckets.failed)).map(({ id, label }) => ({ id, label, className: id === "failed" ? "request-tab-failed" : "", count: loading ? null : <b>{tabCount(buckets[id])}</b> })),
@@ -2483,8 +2480,8 @@ function ReleaseSearchModal({ job, onClose, onGrabbed }) {
   return <div className="modal-backdrop workbench-backdrop" onMouseDown={onClose}><section className="modal release-search-modal" ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="release-search-title" onMouseDown={(event) => event.stopPropagation()}><DialogCloseButton onClose={onClose} label="Close release search" /><span className="eyebrow">Find one missing issue</span><h2 id="release-search-title">{job.seriesTitle} #{job.issueNumber}</h2><p className="workbench-intro">Compare the results below. Nothing is downloaded until you choose a release.</p><form className="release-query" onSubmit={(event) => { event.preventDefault(); search(query); }}><MagnifyingGlass size={16} /><input value={query} onChange={(event) => { setQuery(event.target.value); setEdited(true); }} aria-label="Search terms" placeholder="Series and issue to search for…" disabled={loading} /><button type="submit" className="secondary-button" disabled={loading || query.trim().length < 2}>{loading ? <LoadingSpinner size={16} /> : null} Search</button></form>{edited ? null : <p className="release-query-note">Flipparr widens this automatically when a narrower wording finds nothing. Edit it to search for something else.</p>}{loading ? <div className="release-loading"><LoadingSpinner size={24} /><div><strong>Searching your indexers…</strong><span>This can take a few seconds.</span></div></div> : null}{error ? <div className="release-error"><WarningCircle size={19} weight="fill" /><span><strong>Release search needs attention</strong>{error}</span><button type="button" onClick={() => search(query)}>Try again</button></div> : null}{!loading && !error && !candidates.length ? <div className="release-empty"><MagnifyingGlass size={28} /><strong>{summary.headline}</strong><span>{summary.detail}</span>{summary.setAside.length ? <SetAsideList items={summary.setAside} job={job} admin={admin} grabbingId={grabbingId} onTake={(item) => grab(item, true)} /> : null}<button type="button" className="secondary-button" onClick={() => search(query)}>Search again</button></div> : null}{candidates.length ? <div className="release-candidates"><header><div><strong>{candidates.length} candidate{candidates.length === 1 ? "" : "s"}</strong><span>Best matches appear first. Confirm the title, issue, language, and format.</span></div></header>{candidates.map((candidate) => { const isGrabbing = grabbingId === candidate.id; return <article className="release-candidate" key={candidate.id}><div className="release-candidate-main"><StatusBadge tone={candidate.matchScore >= 85 ? "green" : "amber"}>{candidate.matchStrength}</StatusBadge><h3>{candidate.title}</h3><p>{candidate.indexer} · {releaseTransport(candidate)} · {formatReleaseSize(candidate.sizeBytes)}{candidate.publishDate ? ` · ${new Date(candidate.publishDate).toLocaleDateString()}` : ""}</p>{candidate.formatTags?.length ? <div className="release-tags">{candidate.formatTags.map((tag) => <span key={tag}>{tag}</span>)}</div> : null}</div><div className="release-match"><strong>{candidate.matchScore}</strong><span>match score</span></div><ul>{candidate.matchReasons.map((reason) => <li key={reason}><CheckCircle size={14} weight="fill" />{reason}</li>)}{candidate.grabbable === false && candidate.grabHint ? <li className="release-candidate-hint"><WarningCircle size={14} />{candidate.grabHint}</li> : null}</ul><button type="button" className={`primary-button ${isGrabbing ? "loading" : ""}`} aria-busy={isGrabbing} disabled={Boolean(grabbingId) || candidate.grabbable === false} title={candidate.grabbable === false ? candidate.grabHint : undefined} onClick={() => grab(candidate)}>{isGrabbing ? <LoadingSpinner size={17} /> : <CloudArrowDown size={17} />}{isGrabbing ? "Sending…" : candidate.grabbable === false ? "Not fetchable yet" : releaseSendLabel(candidate)}</button></article>; })}</div> : null}{candidates.length && summary.setAside.length ? <details className="release-set-aside-more"><summary>{summary.setAside.length} more {summary.setAside.length === 1 ? "was" : "were"} set aside</summary><SetAsideList items={summary.setAside} job={job} admin={admin} grabbingId={grabbingId} onTake={(item) => grab(item, true)} /></details> : null}<footer className="release-modal-footer"><ShieldCheck size={17} weight="fill" /> Prowlarr download links stay on the server and are never exposed in this page.</footer></section></div>;
 }
 
-function MetadataView({ items, loading = false, focus, backendStatus, onResolve, onReplace, onReplaceAll }) {
-  const entries = items.length ? items : (backendStatus === "offline" ? DEMO_META_ITEMS : []);
+function MetadataView({ items, loading = false, focus, onResolve, onReplace, onReplaceAll }) {
+  const entries = items;
   const [selected, setSelected] = useState(0);
   // Aim once per bell click, not once per catalog poll: the list refreshes
   // every few seconds and would otherwise keep yanking the selection back to
@@ -3841,7 +3838,7 @@ function SystemSettings({ onNavigate, onSectionChange }) {
   </>;
 }
 
-function SettingsView({ catalog, backendStatus, logicalSeriesCount, onNavigate, onAuthChanged, onSignOut, section, onSectionChange, health, onScanLibrary, scanState, scanProgress, authStatus, onCatalogChanged }) {
+function SettingsView({ catalog, logicalSeriesCount, onNavigate, onAuthChanged, onSignOut, section, onSectionChange, health, onScanLibrary, scanState, scanProgress, authStatus, onCatalogChanged }) {
   const viewer = useViewer();
   const admin = isAdmin(viewer);
   const sections = settingsSectionsFor(viewer);
@@ -4037,7 +4034,7 @@ function SettingsView({ catalog, backendStatus, logicalSeriesCount, onNavigate, 
         {current === "health" ? <MetadataView {...health} /> : null}
         {current === "health" && admin ? <DamagedComics autoReplace={autoReplace} onAutoReplace={saveAutoReplace} saving={savingAutoReplace} /> : null}
         {current === "health" ? <DuplicateCopies onChanged={onCatalogChanged} /> : null}
-        {current === "library" ? catalogPending(catalog, backendStatus)
+        {current === "library" ? catalogPending(catalog)
           ? <CatalogLoading title="Loading your library folders…" detail="Checking which folders Flipparr already scans." />
           : <>
             <SettingsCard title="Folders" className="settings-library-folders"
@@ -5104,9 +5101,12 @@ export function App() {
   const catalogLoadedAt = useRef(0);
   const [backendStatus, setBackendStatus] = useState("loading");
   const [authStatus, setAuthStatus] = useState(null);
+  // Asked at start and not answered: asked again on reconnecting.
+  const authUnknown = useRef(false);
+  const setupUnknown = useRef(false);
   // This profile's own reading (library/actions.js, shared with Flipparr View).
   const {
-    readingVersion, noteReadingChanged, readingList: readingListEntries,
+    readingVersion, noteReadingChanged, readingList: readingListEntries, reloadReadingList,
     toggleReadingList, markIssueRead, markRunRead, markRunsRead, markListRead, rateSeries, rateIssue,
   } = useReadingActions({
     notify: showToast, viewerId: authStatus?.viewer?.id ?? null, ready: Boolean(authStatus),
@@ -5175,8 +5175,10 @@ export function App() {
   async function loadSetupState() {
     try {
       const settings = await apiRequest("/api/v1/settings");
+      setupUnknown.current = false;
       setSetupCompleted(Boolean(settings?.setupCompleted));
     } catch {
+      setupUnknown.current = true;
       // An unreachable or unauthenticated backend is not evidence that setup is
       // outstanding, and guessing wrong puts the wizard over a working library.
       setSetupCompleted(true);
@@ -5575,13 +5577,17 @@ export function App() {
         enterProfile(viewerId);
         return status;
       }
+      authUnknown.current = false;
       setAuthStatus(status);
       if (viewerId) syncReaderPrefs();
       return status;
     } catch {
       // Treat an unreachable status endpoint as "no gate", so a backend problem
       // surfaces as the existing offline banner rather than a stuck login form.
-      setAuthStatus({ method: "none", authenticated: true });
+      // Who was signed in a moment ago still is, as far as this page knows.
+      authUnknown.current = true;
+      setAuthStatus((current) => current ?? { method: "none", authenticated: true });
+      setBackendStatus("offline");
       return null;
     }
   }
@@ -5598,25 +5604,19 @@ export function App() {
     enterProfile(null);
   }
   async function loadCatalog() {
+    const sequence = ++catalogRequest.current;
     try {
       // The catalog is asked for again every few seconds while something is
       // moving. With the tag of the answer in hand, the server says "nothing
       // changed" in a few bytes rather than the whole library again.
       const known = catalogEtag.current;
-      const sequence = ++catalogRequest.current;
-      const response = await fetch("/api/v1/catalog", known ? { headers: { "If-None-Match": known } } : undefined);
+      const { response, payload: data } = await requestJson("/api/v1/catalog", known ? { headers: { "If-None-Match": known } } : undefined);
       if (response.status === 304) {
         catalogLoadedAt.current = Date.now();
         setBackendStatus("live");
         return catalogRef.current;
       }
-      const data = await response.json();
-      if (!response.ok) {
-        const error = new Error(data.error || `Request failed (${response.status})`);
-        error.status = response.status;
-        error.reason = data.reason || "";
-        throw error;
-      }
+      if (!response.ok) throw refusal(response, data);
       if (sequence !== catalogRequest.current) return catalogRef.current;
       catalogEtag.current = response.headers.get("ETag") || null;
       catalogLoadedAt.current = Date.now();
@@ -5629,13 +5629,28 @@ export function App() {
       // open. Re-check before deciding the backend is down, or the tab sits on
       // a stale library behind an offline banner with no way to sign in.
       if (error.status === 401 || error.status === 503) {
-        await loadAuthStatus();
+        const status = await loadAuthStatus();
+        // Signed in, and the server still cannot serve the library: ask again.
+        if (error.status === 503 && status?.authenticated && sequence === catalogRequest.current) setBackendStatus("offline");
         return null;
       }
-      setBackendStatus("offline");
+      // An older request giving up says nothing about a newer one's answer.
+      if (sequence === catalogRequest.current) setBackendStatus("offline");
       return null;
     }
   }
+  // Out of reach: keep what is on screen and keep asking. What else was
+  // asked for and lost meanwhile -- who is signed in, the story arcs, the
+  // reading list, places -- is fetched again once the library answers.
+  useReconnect(backendStatus === "offline", async () => {
+    if (authUnknown.current) await loadAuthStatus();
+    if (!await loadCatalog()) return false;
+    if (setupUnknown.current) loadSetupState();
+    setListsVersion((version) => version + 1);
+    noteReadingChanged();
+    reloadReadingList();
+    return true;
+  });
   // Back on the tab after a minute or more: the library as the server has
   // it now (what it downloaded, collections and arcs made elsewhere), the
   // story arcs, and where every comic is read to. The catalog's tag makes it
@@ -6685,11 +6700,11 @@ export function App() {
     const timer = window.setInterval(() => loadCatalog(), scanning ? 2000 : 5000);
     return () => window.clearInterval(timer);
   }, [catalog?.enrichment?.active, catalog?.requests, catalog?.replacementRequests, catalog?.activeScan]);
-  const visibleSeries = catalog?.series ?? (backendStatus === "offline" ? DEMO_SERIES : []);
+  const visibleSeries = catalog?.series ?? [];
   const runCollectionList = useMemo(() => collectionCards(catalog?.runCollections, catalog?.series || []), [catalog?.runCollections, catalog?.series]);
   const runCollectionCard = runCollectionId ? runCollectionList.find((item) => String(item.id) === String(runCollectionId)) || null : null;
   const collectionPickerCard = collectionPickerId ? runCollectionList.find((item) => String(item.id) === String(collectionPickerId)) || null : null;
-  const logicalSeries = useMemo(() => logicalCatalogSeries(catalog, visibleSeries), [catalog, backendStatus]);
+  const logicalSeries = useMemo(() => logicalCatalogSeries(catalog, visibleSeries), [catalog]);
   const logicalSeriesCount = logicalSeries.length;
   async function switchToProfile(profile) {
     // A profile that asks for something asks on the picker; one that does
@@ -6706,6 +6721,8 @@ export function App() {
   }
   const header = {
     bell,
+    notice: backendStatus === "offline" ? <div className="backend-banner" role="status">
+      <WarningCircle size={19} weight="fill" aria-hidden="true" /> Can&rsquo;t reach Flipparr. Reconnecting&hellip;</div> : null,
     query: SEARCH_VIEWS.has(active) ? viewQuery : "", onSearch: openSearch, onClearSearch: () => openSearch(""),
     search: {
       draft: searchDraft, catalogs: can(authStatus?.viewer, "discover.search"),
@@ -6749,7 +6766,7 @@ export function App() {
   if (setupOutstanding) {
     return <SetupView catalog={catalog} onFinish={finishSetup} />;
   }
-  return <Host.Provider value={readerHost}><ViewerContext.Provider value={authStatus?.viewer || null}><CollectedEditionsContext.Provider value={Boolean(catalog?.collectedEditionsEnabled)}><HeaderContext.Provider value={header}><div className="app-shell"><Nav active={navActive} onNavigate={navigate} catalog={catalog} backendStatus={backendStatus} logicalSeriesCount={logicalSeriesCount} authStatus={authStatus} onSignOut={signOut} scanning={scanState === "scanning" || Boolean(catalog?.activeScan)} onScanLibrary={() => scanLibrary()} /><main className="main-content"><div className="page-view" key={active}>{catalog?.collectedEditionsEnabled ? <div className="collected-editions-notice"><WarningCircle size={17} weight="fill" /> <span>Collected-edition support is on. Trades, hardcovers and omnibuses have less complete metadata and file availability than Issues, and never fulfill Issue ownership or acquisition.</span></div> : null}{active === "profile" ? <ProfileView onRead={readComic} onNavigate={navigate} authStatus={authStatus} onSwitch={() => setPicker({})} /> : null}{active === "library" ? <LibraryView readingList={readingListEntries} onToggleReadingList={toggleReadingList} onOpenRunCollection={(card) => setRunCollectionId(String(card.id))} onNewRunCollection={() => setNewCollectionOpen(true)} tab={libraryTab} onTab={(next) => { setLibraryTab(next); window.scrollTo({ top: 0 }); }} onNavigate={navigate} onOpenSeries={openSeries} onOpenCollection={openCollection} onOpenList={openList} onImportList={() => setImportingList(true)} onNewArc={() => setNewArcOpen(true)} onSearch={openSearch} onRead={readComic} readingVersion={readingVersion} listsVersion={listsVersion} catalog={catalog} backendStatus={backendStatus} /> : null}{active === "discover" && !can(authStatus?.viewer, "nav.discover") ? <><PageHeader title="Discover" /><div className="empty-state"><MagnifyingGlass size={35} weight="duotone" /><strong>Discover is off for this profile</strong><span>New comics come through the admin.</span></div></> : null}{active === "search" || (active === "discover" && can(authStatus?.viewer, "nav.discover")) ? <DiscoverView onImportCommunity={viewerIsAdmin ? importCommunityList : undefined} key={active} mode={active} query={viewQuery} draft={searchDraft} onDraft={setSearchDraft} onLeaveSearch={leaveSearch} runCollections={runCollectionList} onOpenRunCollection={(card) => setRunCollectionId(String(card.id))} onOpenList={openList} catalog={catalog} backendStatus={backendStatus} onSearch={openSearch} onClearSearch={() => openSearch("")} onOpenSeries={openSeries} onOpenCollection={openCollection} onDiscoverRequest={requestDiscoveredSeries} onUnfollowRun={unfollowDiscoveredRun} onPullIssue={pullDiscoveredIssue} onPullIssues={pullDiscoveredIssues} onPullArc={pullStoryArc} onSaveArc={saveStoryArc} onReadArc={readComic} /> : null}{active === "import" ? <ImportLibraryView onNavigate={navigate} onStartInventory={scanLibrary} onScanLibrary={() => scanLibrary()} onUpdateRoot={updateLibraryRoot} onRemoveRoot={removeLibraryRoot} catalog={catalog} backendStatus={backendStatus} scanState={scanState} scanProgress={scanProgress} /> : null}{active === "requests" ? (viewerIsAdmin ? <RequestsView catalog={catalog} backendStatus={backendStatus} focus={requestFocus} onCancelReplacement={cancelFileReplacement} onDeletePull={deletePull} onRefresh={loadCatalog} onDecide={decideMemberRequest} /> : <MyRequestsView catalog={catalog} backendStatus={backendStatus} focus={requestFocus} onDecide={decideMemberRequest} />) : null}{active === "settings" ? <SettingsView catalog={catalog} backendStatus={backendStatus} logicalSeriesCount={logicalSeriesCount} onNavigate={navigate} onAuthChanged={loadAuthStatus} onSignOut={signOut} authStatus={authStatus} section={settingsSection} onSectionChange={setSettingsSection} health={{ items: catalog?.inbox ?? [], loading: catalogPending(catalog, backendStatus), focus: reviewFocus, backendStatus, onResolve: resolveReview, onReplace: openReplacementRequest, onReplaceAll: viewerIsAdmin ? replaceAllDamaged : undefined }} onScanLibrary={() => scanLibrary()} scanState={scanState} scanProgress={scanProgress} onCatalogChanged={loadCatalog} /> : null}</div></main>{!readFileId && active !== "settings" && active !== "import" ? <ContinueBar className="continue-bar--phone-only" series={visibleSeries} readingVersion={readingVersion} onRead={readComic} /> : null}{readFileId ? <ReaderView fileId={readFileId} title={readingTitle} medium={readingSeries?.medium} directionOverride={readingSeries?.readingDirection} startPage={readFrom} behind={Boolean(selectedSeries) || Boolean(selectedList) || finished} onFinish={() => setFinishedFileId(readFileId)} onProgressSaved={noteReadingChanged} onOpenRun={readingSeries ? () => openSeries(readingSeries) : undefined} onClose={() => { setReadFileId(""); setReadFrom(null); setFinishedFileId(""); setReadingList(null); }} /> : null}{finished ? <FinishDrawer key={readFileId} fileId={readFileId} series={readingSeries} issue={readingIssue} nextIssue={readingNext} medium={readingSeries?.medium} title={readingTitle} readingVersion={readingVersion} list={readingList} onPullMissing={pullReadingList} onRequestMissing={requestReadingListMissing} onRateIssue={rateIssue} onRead={readComic} onOpenSeries={openSeries} onClose={() => setFinishedFileId("")} /> : null}{runCollectionCard ? <RunCollectionDrawer readingList={readingListEntries || EMPTY_ENTRIES} onToggleReadingList={toggleReadingList} key={runCollectionCard.id} card={runCollectionCard} readingVersion={readingVersion} onClose={() => setRunCollectionId(null)} onOpenSeries={openSeries} onRead={readComic} onSave={saveRunCollection} onDelete={deleteRunCollection} onUploadCover={uploadRunCollectionCover} onMarkRuns={markRunsRead} onAddRuns={() => setCollectionPickerId(runCollectionCard.id)} /> : null}{collectionAdd ? <AddToGroupSheet kind="collection" groups={runCollectionList} ids={collectionAdd.ids} itemName={collectionAdd.name} onClose={() => setCollectionAdd(null)}
+  return <Host.Provider value={readerHost}><ViewerContext.Provider value={authStatus?.viewer || null}><CollectedEditionsContext.Provider value={Boolean(catalog?.collectedEditionsEnabled)}><HeaderContext.Provider value={header}><div className="app-shell"><Nav active={navActive} onNavigate={navigate} catalog={catalog} logicalSeriesCount={logicalSeriesCount} authStatus={authStatus} onSignOut={signOut} scanning={scanState === "scanning" || Boolean(catalog?.activeScan)} onScanLibrary={() => scanLibrary()} /><main className="main-content"><div className="page-view" key={active}>{catalog?.collectedEditionsEnabled ? <div className="collected-editions-notice"><WarningCircle size={17} weight="fill" /> <span>Collected-edition support is on. Trades, hardcovers and omnibuses have less complete metadata and file availability than Issues, and never fulfill Issue ownership or acquisition.</span></div> : null}{active === "profile" ? <ProfileView onRead={readComic} onNavigate={navigate} authStatus={authStatus} onSwitch={() => setPicker({})} /> : null}{active === "library" ? <LibraryView readingList={readingListEntries} onToggleReadingList={toggleReadingList} onOpenRunCollection={(card) => setRunCollectionId(String(card.id))} onNewRunCollection={() => setNewCollectionOpen(true)} tab={libraryTab} onTab={(next) => { setLibraryTab(next); window.scrollTo({ top: 0 }); }} onNavigate={navigate} onOpenSeries={openSeries} onOpenCollection={openCollection} onOpenList={openList} onImportList={() => setImportingList(true)} onNewArc={() => setNewArcOpen(true)} onSearch={openSearch} onRead={readComic} readingVersion={readingVersion} listsVersion={listsVersion} catalog={catalog} /> : null}{active === "discover" && !can(authStatus?.viewer, "nav.discover") ? <><PageHeader title="Discover" /><div className="empty-state"><MagnifyingGlass size={35} weight="duotone" /><strong>Discover is off for this profile</strong><span>New comics come through the admin.</span></div></> : null}{active === "search" || (active === "discover" && can(authStatus?.viewer, "nav.discover")) ? <DiscoverView onImportCommunity={viewerIsAdmin ? importCommunityList : undefined} key={active} mode={active} query={viewQuery} draft={searchDraft} onDraft={setSearchDraft} onLeaveSearch={leaveSearch} runCollections={runCollectionList} onOpenRunCollection={(card) => setRunCollectionId(String(card.id))} onOpenList={openList} catalog={catalog} backendStatus={backendStatus} onSearch={openSearch} onClearSearch={() => openSearch("")} onOpenSeries={openSeries} onOpenCollection={openCollection} onDiscoverRequest={requestDiscoveredSeries} onUnfollowRun={unfollowDiscoveredRun} onPullIssue={pullDiscoveredIssue} onPullIssues={pullDiscoveredIssues} onPullArc={pullStoryArc} onSaveArc={saveStoryArc} onReadArc={readComic} /> : null}{active === "import" ? <ImportLibraryView onNavigate={navigate} onStartInventory={scanLibrary} onScanLibrary={() => scanLibrary()} onUpdateRoot={updateLibraryRoot} onRemoveRoot={removeLibraryRoot} catalog={catalog} scanState={scanState} scanProgress={scanProgress} /> : null}{active === "requests" ? (viewerIsAdmin ? <RequestsView catalog={catalog} focus={requestFocus} onCancelReplacement={cancelFileReplacement} onDeletePull={deletePull} onRefresh={loadCatalog} onDecide={decideMemberRequest} /> : <MyRequestsView catalog={catalog} focus={requestFocus} onDecide={decideMemberRequest} />) : null}{active === "settings" ? <SettingsView catalog={catalog} logicalSeriesCount={logicalSeriesCount} onNavigate={navigate} onAuthChanged={loadAuthStatus} onSignOut={signOut} authStatus={authStatus} section={settingsSection} onSectionChange={setSettingsSection} health={{ items: catalog?.inbox ?? [], loading: catalogPending(catalog), focus: reviewFocus, backendStatus, onResolve: resolveReview, onReplace: openReplacementRequest, onReplaceAll: viewerIsAdmin ? replaceAllDamaged : undefined }} onScanLibrary={() => scanLibrary()} scanState={scanState} scanProgress={scanProgress} onCatalogChanged={loadCatalog} /> : null}</div></main>{!readFileId && active !== "settings" && active !== "import" ? <ContinueBar className="continue-bar--phone-only" series={visibleSeries} readingVersion={readingVersion} onRead={readComic} /> : null}{readFileId ? <ReaderView fileId={readFileId} title={readingTitle} medium={readingSeries?.medium} directionOverride={readingSeries?.readingDirection} startPage={readFrom} behind={Boolean(selectedSeries) || Boolean(selectedList) || finished} onFinish={() => setFinishedFileId(readFileId)} onProgressSaved={noteReadingChanged} onOpenRun={readingSeries ? () => openSeries(readingSeries) : undefined} onClose={() => { setReadFileId(""); setReadFrom(null); setFinishedFileId(""); setReadingList(null); }} /> : null}{finished ? <FinishDrawer key={readFileId} fileId={readFileId} series={readingSeries} issue={readingIssue} nextIssue={readingNext} medium={readingSeries?.medium} title={readingTitle} readingVersion={readingVersion} list={readingList} onPullMissing={pullReadingList} onRequestMissing={requestReadingListMissing} onRateIssue={rateIssue} onRead={readComic} onOpenSeries={openSeries} onClose={() => setFinishedFileId("")} /> : null}{runCollectionCard ? <RunCollectionDrawer readingList={readingListEntries || EMPTY_ENTRIES} onToggleReadingList={toggleReadingList} key={runCollectionCard.id} card={runCollectionCard} readingVersion={readingVersion} onClose={() => setRunCollectionId(null)} onOpenSeries={openSeries} onRead={readComic} onSave={saveRunCollection} onDelete={deleteRunCollection} onUploadCover={uploadRunCollectionCover} onMarkRuns={markRunsRead} onAddRuns={() => setCollectionPickerId(runCollectionCard.id)} /> : null}{collectionAdd ? <AddToGroupSheet kind="collection" groups={runCollectionList} ids={collectionAdd.ids} itemName={collectionAdd.name} onClose={() => setCollectionAdd(null)}
     onAdd={async (group) => { await saveRunCollection(group.id, { add: collectionAdd.ids }); setCollectionAdd(null); showToast(`${collectionAdd.name} added to ${group.name}`); }}
     onCreate={async (name) => { await createRunCollection({ name, seriesIds: collectionAdd.ids }, { open: false }); setCollectionAdd(null); }} /> : null}{newCollectionOpen ? <NewGroupModal kind="collection" onClose={() => setNewCollectionOpen(false)} onCreate={(fields) => createRunCollection(fields, { pick: true })} /> : null}{collectionPickerCard ? <RunPickerModal title={`Add to ${collectionPickerCard.name}`} series={visibleSeries} already={collectionPickerCard.runIds} onClose={() => setCollectionPickerId(null)} onAdd={(ids) => addRunsToCollection(collectionPickerCard.id, ids)} /> : null}{selectedSeries ? <SeriesDrawer onVolumesAdded={loadCatalog} onAddToArc={addIssueToArc} onAddIssuesToArc={addIssuesToArc} readingList={readingListEntries || EMPTY_ENTRIES} onToggleReadingList={toggleReadingList} runCollections={runCollectionList} onOpenRunCollection={(card) => { setSelectedSeries(null); setRunCollectionId(String(card.id)); }} onAddToCollection={(run) => setCollectionAdd({ ids: [String(run.id)], name: run.title })} key={selectedSeries.id} readingVersion={readingVersion} onMarkIssue={markIssueRead} onMarkRun={markRunRead} coverBusy={coverBusy} coverError={coverError} onSelectSeriesCover={selectSeriesCover} onUploadSeriesCover={uploadSeriesCover} backdropBusy={backdropBusy} backdropError={backdropError} onSaveBackdrop={saveSeriesBackdrop} series={selectedSeries} families={catalog?.families || []} allSeries={visibleSeries} parentCollection={seriesParentCollection} dismissSignal={drawerDismissSignal} onBack={returnToCollection} onClose={() => { setSelectedSeries(null); setSeriesParentCollection(null); }} onRead={readComic} onSetAgeRating={setSeriesAgeRating} onRequest={() => createAcquisitionRequest(selectedSeries)} requested={waitingKeys(catalog?.memberRequests).has(`run:${selectedSeries.id}`)} onViewRequests={() => navigate("requests")} requestBusy={requestBusyKey === `series:${selectedSeries.id}`} onAddAlias={addSeriesAlias} onSyncIssues={syncSeriesIssues} onFindRun={openSeriesRunWorkbench} onMergeRun={openSeriesMergeWorkbench} onRebuildRun={rebuildSeriesRun} rebuilding={rebuildingRun} rebuildResult={rebuildResult} onCreateFamily={createSeriesFamily} onSetFamily={setSeriesFamily} onOpenWorkbench={openFileWorkbench} onOpenCover={openCoverWorkbench} onChangeSeriesCover={openSeriesCoverWorkbench} onFixSeriesMatch={openSeriesMatchWorkbench} onSetFormat={setSeriesFormat} onSetDirection={setSeriesDirection} onRate={rateSeries} onRateIssue={rateIssue} onRemove={removeSeries} onUnfollow={unfollowSeries} unfollowBusy={unfollowBusy} onOpenContents={openContentsWorkbench} onChangeRun={openFileRunWorkbench} onEditIssue={openIssueWorkbench} onReplace={openReplacementRequest} onOpenSeries={openSeries} onChangeBackdrop={(item, current) => { setBackdropError(""); setBackdropWorkbench({ series: item, current }); }} backdropVersion={backdropVersion} /> : null}{selectedCollection ? <CollectionDrawer collection={selectedCollection} tab={collectionTab} onTabChange={setCollectionTab} onClose={() => setSelectedCollection(null)} onFindStructure={openStoryStructure} onOpenSeries={openCollectionRun} onOpenContents={openContentsWorkbench} onRequest={() => createAcquisitionRequest(selectedCollection)} requested={waitingKeys(catalog?.memberRequests).has(`collection:${selectedCollection.id}`)} onViewRequests={() => navigate("requests")} requestBusy={requestBusyKey === `collection:${selectedCollection.id}`} onEditIssue={openIssueWorkbench} onUnfollow={unfollowCollection} unfollowBusy={unfollowBusy} /> : null}{importingList ? <ImportReadingListModal onClose={() => setImportingList(false)} onImported={(result) => { setImportingList(false); listImported(result); }} /> : null}{arcPicker ? <ArcPickerModal issues={arcPicker.issues} issueName={arcPicker.name} onClose={() => setArcPicker(null)}
   onAdded={(result) => {

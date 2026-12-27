@@ -155,6 +155,18 @@ You lose manual corrections, aliases and request history — not files.
 
 ### Unreleased
 
+- **A dropped connection no longer puts up an error, or sample comics.** On an
+  iPhone a request is often lost as the page comes back from the background or
+  the network changes; one was enough for "Load failed" or "Showing sample
+  comics because your library is unavailable", which stayed until something
+  else loaded the library. A load is now asked again for about four seconds
+  first (a change never is, since it could be made twice). Past that the
+  library on screen stays, "Can't reach Flipparr. Reconnecting..." shows under
+  the header, and the app keeps asking until it is back. The invented sample
+  comics are gone.
+- **A comic page that fails to load is asked for again by itself**, three
+  times, before the reader offers Try again (Flipparr View too, from its next
+  build).
 - **Flipparr View's first screen no longer starts under its tabs.** On about
   one cold launch in three the page's top padding was the header's height
   without the safe-area inset (the web view reports the inset a moment after

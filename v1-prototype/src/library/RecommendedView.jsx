@@ -12,7 +12,7 @@ import { Host, useReadable } from "../host.js";
  * off the catalog this profile was sent, so a reader's shelves never hold a
  * run above their limit. An empty shelf is left out.
  */
-export function RecommendedView({ series, catalog, backendStatus, readingVersion, onOpenSeries, onRead, onAdd, onSeeInProgress, onSeeAdded }) {
+export function RecommendedView({ series, catalog, readingVersion, onOpenSeries, onRead, onAdd, onSeeInProgress, onSeeAdded }) {
   const [carryOn, setCarryOn] = useState(() => lastAnswer("/api/v1/reading")?.items ?? null);
   useEffect(() => {
     let live = true;
@@ -35,7 +35,7 @@ export function RecommendedView({ series, catalog, backendStatus, readingVersion
   const shelves = [...hosted.filter((shelf) => shelf.first), own[0], ...hosted.filter((shelf) => !shelf.first), ...own.slice(1)];
   // Shelves while it loads, as it will be -- the Library's grid skeleton
   // it showed was another tab's shape (owner, 2026-10-03).
-  if ((backendStatus === "loading" && !catalog) || carryOn === null) return <RecommendedSkeleton />;
+  if (!catalog || carryOn === null) return <RecommendedSkeleton />;
   if (!series.length) return <CatalogEmpty onAdd={onAdd} />;
   const byId = new Map(series.map((run) => [String(run.id), run]));
   function open(card) {

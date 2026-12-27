@@ -466,3 +466,11 @@ export function isStolenBack(edgeCancelledAt, now) {
 // letting go to reload it: the phone's rubber band reports the stretch as a
 // negative scroll while the finger is down.
 export const PULL_REFRESH_PX = 80;
+
+// A page image that did not arrive is asked for again by itself, a little
+// later each time, before the reader says so and offers Try again.
+const PAGE_RETRY_MS = [1000, 2000, 4000];
+/** The wait before asking again for a page that has failed `failures` times (from 1), or null to give up. */
+export function pageRetryDelay(failures) {
+  return PAGE_RETRY_MS[failures - 1] ?? null;
+}
