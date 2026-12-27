@@ -188,11 +188,11 @@ export function splitSearchResults(results = []) {
  *
  * Before the catalog arrives the match list is empty, and an empty list read
  * as "Nothing in your library matches" -- a false answer, shown on every cold
- * load of a search link until the library turned up. Offline, the demo
- * library is the answer, so that is never "loading".
+ * load of a search link until the library turned up. Out of reach it is
+ * still on its way: the app is reconnecting.
  */
-export function libraryMatchState(catalog, backendStatus, matches = []) {
-  if (!catalog && backendStatus !== "offline") return "loading";
+export function libraryMatchState(catalog, matches = []) {
+  if (!catalog) return "loading";
   return (matches || []).length ? "ready" : "empty";
 }
 

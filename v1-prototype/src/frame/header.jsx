@@ -342,6 +342,8 @@ export function PageHeader({ title, leading, actions, primary, search = "none", 
       </div>
       {tools ? <div className={`page-header-tools ${toolsClassName}`}>{tools}</div> : null}
     </header>
+    {/* What every page has to say, under its header: the web's lost connection. */}
+    {headerContext?.notice}
   </>;
 }
 

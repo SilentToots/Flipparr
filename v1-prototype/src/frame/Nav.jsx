@@ -143,7 +143,7 @@ export function SidebarSearch() {
 // `onRefresh`, when given and Scan is not shown, puts a refresh in Scan's
 // place: Flipparr View fetches the library again there (`refreshing` while
 // it does). The web gives none.
-export function Nav({ active, onNavigate, catalog, backendStatus, logicalSeriesCount, authStatus, onSignOut, scanning, onScanLibrary, items: hostItems = null, onRefresh = null, refreshing = false, status = null }) {
+export function Nav({ active, onNavigate, catalog, logicalSeriesCount, authStatus, onSignOut, scanning, onScanLibrary, items: hostItems = null, onRefresh = null, refreshing = false, status = null }) {
   const viewer = useViewer();
   const admin = useManages();
   // A reader's Pull List is what they have asked for.
@@ -204,7 +204,7 @@ export function Nav({ active, onNavigate, catalog, backendStatus, logicalSeriesC
           {/* Until the catalog answers there is no count to show, and a 0 reads
               as an empty library -- so the numbers shimmer and the labels stay,
               which keeps the row from shifting when they arrive. */}
-          {catalogPending(catalog, backendStatus)
+          {catalogPending(catalog)
             ? <span className="sidebar-counts" role="status" aria-busy="true" aria-label="Loading library size">
               <span aria-hidden="true"><span className="library-loading-cell" style={SIDEBAR_COUNT_SKELETON} /> Files</span>
               <i aria-hidden="true">|</i>

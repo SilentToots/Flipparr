@@ -7,15 +7,13 @@ import { useMemo } from "react";
 import { MagnifyingGlass } from "@phosphor-icons/react";
 import { DiscoverCover } from "../components/CoverArt.jsx";
 import { libraryRunMatches, searchIntent } from "../discover.js";
-import { DEMO_SERIES, logicalCatalogSeries, searchQueryParts, useReadingLists } from "../library/LibraryView.jsx";
+import { logicalCatalogSeries, searchQueryParts, useReadingLists } from "../library/LibraryView.jsx";
 import { arcMatches, arcYears, listCard } from "../reading-list.js";
 import { collectionMatches } from "../run-collections.js";
 
 /** What in the library matches `liveQuery`: runs, collections and arcs. */
-export function useLibraryMatches({ catalog, backendStatus, runCollections = [], liveQuery }) {
-  const allSeries = useMemo(
-    () => logicalCatalogSeries(catalog, backendStatus === "offline" ? DEMO_SERIES : []),
-    [catalog, backendStatus]);
+export function useLibraryMatches({ catalog, runCollections = [], liveQuery }) {
+  const allSeries = useMemo(() => logicalCatalogSeries(catalog), [catalog]);
   const savedArcs = useReadingLists(0, allSeries);
   // "batman runs in 2026" is a search for Batman: its words and year are
   // the catalogs' to answer (searchIntent), the library matches the title.

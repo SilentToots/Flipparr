@@ -461,14 +461,12 @@ function Library({ client, status, online, transport, onSwitch, onSwitchTo, onSi
 
   // The server's catalog; what is shown is `catalog`, below (readerCatalog).
   const [rawCatalog, setCatalog] = useState(() => lastAnswer("/api/v1/catalog"));
-  const [backendStatus, setBackendStatus] = useState(() => (lastAnswer("/api/v1/catalog") ? "live" : "loading"));
   const catalogLoadedAt = useRef(0);
   const loadCatalog = useCallback(async () => {
     try {
       const data = await apiRequest("/api/v1/catalog");
       catalogLoadedAt.current = Date.now();
       setCatalog(data);
-      setBackendStatus("live");
       return data;
     } catch (error) {
       // A 401 is the shell's to answer (sign in again, or "Who's reading?");
@@ -821,7 +819,7 @@ function Library({ client, status, online, transport, onSwitch, onSwitchTo, onSi
 
   return <Host.Provider value={host}><ViewerContext.Provider value={viewer}><CollectedEditionsContext.Provider value={Boolean(catalog?.collectedEditionsEnabled)}><HeaderContext.Provider value={header}>
     <div className="app-shell reader-app">
-      <Nav items={navItems} status={online ? null : { icon: <WifiSlash size={18} weight="fill" aria-hidden="true" />, label: "Offline" }} active={page} onNavigate={(next) => { setPage(next); window.scrollTo({ top: 0 }); }} catalog={catalog} backendStatus={backendStatus}
+      <Nav items={navItems} status={online ? null : { icon: <WifiSlash size={18} weight="fill" aria-hidden="true" />, label: "Offline" }} active={page} onNavigate={(next) => { setPage(next); window.scrollTo({ top: 0 }); }} catalog={catalog}
         logicalSeriesCount={logicalSeriesCount} authStatus={status} onSignOut={onSignOut} scanning={false}
         onRefresh={refreshLibrary} refreshing={refreshing} />
       <main className="main-content"><div className="page-view" key={page}>
@@ -829,8 +827,8 @@ function Library({ client, status, online, transport, onSwitch, onSwitchTo, onSi
           onOpenRunCollection={(card) => { setSelectedSeries(null); setSelectedList(null); setRunCollectionId(String(card.id)); }}
           tab={libraryTab} onTab={(next) => { setLibraryTab(next); window.scrollTo({ top: 0 }); }} onNavigate={setPage}
           onOpenSeries={openSeries} onOpenCollection={() => {}} onOpenList={openList} onRead={readComic}
-          readingVersion={readingVersion} listsVersion={listsVersion} catalog={catalog} backendStatus={backendStatus} /> : null}
-        {page === "search" ? <AppSearchPage draft={searchDraft} onDraft={setSearchDraft} catalog={catalog} backendStatus={backendStatus}
+          readingVersion={readingVersion} listsVersion={listsVersion} catalog={catalog} /> : null}
+        {page === "search" ? <AppSearchPage draft={searchDraft} onDraft={setSearchDraft} catalog={catalog}
           runCollections={runCollections} onOpenSeries={openSeries} onOpenList={openList}
           onOpenRunCollection={(card) => { setSelectedSeries(null); setSelectedList(null); setRunCollectionId(String(card.id)); }} /> : null}
         {page === "downloads" ? <DownloadsPage downloads={downloads} onRead={readComic} onOpenGroup={setDownloadsRun} notice={offlineNotice}
@@ -1311,10 +1309,10 @@ function StorageSettings({ downloads, viewer }) {
  * Recent searches first, as on the web; the field is not focused for you,
  * so iPad's keyboard does not cover the page (Apple HIG, Search fields).
  */
-function AppSearchPage({ draft, onDraft, catalog, backendStatus, runCollections, onOpenSeries, onOpenList, onOpenRunCollection }) {
+function AppSearchPage({ draft, onDraft, catalog, runCollections, onOpenSeries, onOpenList, onOpenRunCollection }) {
   const liveQuery = String(draft || "").trim();
   const narrow = useMediaQuery("(max-width: 900px)");
-  const { allSeries, libraryMatches, collectionMatchCards, arcMatchCards } = useLibraryMatches({ catalog, backendStatus, runCollections, liveQuery });
+  const { allSeries, libraryMatches, collectionMatchCards, arcMatchCards } = useLibraryMatches({ catalog, runCollections, liveQuery });
   const [recent, setRecent] = useState(() => readRecent(profileStorage()));
   const remember = (item) => setRecent((current) => {
     const next = rememberRecent(current, recentEntry("series", item));
@@ -1327,7 +1325,7 @@ function AppSearchPage({ draft, onDraft, catalog, backendStatus, runCollections,
       field={{ value: draft, onChange: onDraft, onSubmit: () => {}, onClear: () => onDraft(""), onEscape: true,
         label: "Search your library", placeholder: "Title, creator or publisher" }} />
     {liveQuery ? <section className="discover-results" aria-label="In your library">
-      <LibraryMatches state={libraryMatchState(catalog, backendStatus, libraryMatches)} count={count} liveQuery={liveQuery}
+      <LibraryMatches state={libraryMatchState(catalog, libraryMatches)} count={count} liveQuery={liveQuery}
         libraryMatches={libraryMatches} collectionMatchCards={collectionMatchCards} arcMatchCards={arcMatchCards}
         onOpenRunCollection={onOpenRunCollection} onOpenRun={(item) => { remember(item); onOpenSeries(item); }} onOpenList={onOpenList} />
     </section> : <>

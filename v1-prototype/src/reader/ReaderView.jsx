@@ -13,7 +13,7 @@ import { LoadingIndicator as LoadingSpinner } from "../components/LoadingIndicat
 import { HeaderToggle, SettingsCard, Toggle } from "../components/SettingsControls.jsx";
 import { DialogCloseButton, isTopDialog, useDialog, useDrawerExit } from "../dialogs.jsx";
 import {
-  FLICK_WINDOW_MS, READING_DIRECTIONS, actionForKey, clampPan, clampZoom, fittedSize, isFlick, isSpread, isSwipe, loadReaderPrefs, pageFilter, pageForAction, pageWindow, pagesLeft, panelFocus, panelMask, panelStep, pinchLeavesPanel, pinchPan, pinchZoom, pointerDistance, pointerMidpoint, readablePanels, readingDirection, releasedSwipe, saveReaderPrefs, stepAt, stepCount, stepOf, swipeAction, tapAction, verticalClose, zoomAt,
+  FLICK_WINDOW_MS, READING_DIRECTIONS, actionForKey, clampPan, clampZoom, fittedSize, isFlick, isSpread, isSwipe, loadReaderPrefs, pageFilter, pageForAction, pageRetryDelay, pageWindow, pagesLeft, panelFocus, panelMask, panelStep, pinchLeavesPanel, pinchPan, pinchZoom, pointerDistance, pointerMidpoint, readablePanels, readingDirection, releasedSwipe, saveReaderPrefs, stepAt, stepCount, stepOf, swipeAction, tapAction, verticalClose, zoomAt,
 } from "../reader.js";
 import {
   HANDLES, hitTest, dragRect, drawnRect, isDrawn, newPanel, nudge, removeAt, tapOrder, applyOrder, toPayload, fromReading, editorKeyIntent,
@@ -1374,6 +1374,24 @@ export function ReaderView({
     wakeArrows();
   }
 
+  // `tries` makes the next address a new one; `failures` counts towards
+  // giving up, and starts again when Try again is pressed.
+  function pageDidNotArrive(number) {
+    const asked = fileId;
+    const before = pageFailures[number];
+    const failures = (before?.failures || 0) + 1;
+    const tries = before?.tries || 0;
+    const delay = pageRetryDelay(failures);
+    setPageFailures((current) => ({ ...current, [number]: { failed: delay === null, waiting: delay !== null, failures, tries } }));
+    if (delay === null) return;
+    window.setTimeout(() => {
+      if (fileIdRef.current !== asked) return;
+      // Loaded or pressed meanwhile: nothing left to ask for.
+      setPageFailures((current) => (current[number]?.waiting && current[number].tries === tries
+        ? { ...current, [number]: { failed: false, waiting: true, failures, tries: tries + 1 } } : current));
+    }, delay);
+  }
+
   const filter = pageFilter(night);
   return <div className={`reader${chrome ? "" : " reader--reading"}${behind ? " reader--behind" : ""}`} ref={dialogRef} data-in-address="" role="dialog" aria-modal="true" aria-label={`Reading ${title}`}>
     <div className={`reader-surface${zoom > 1 || panelMode ? " zoomed" : ""}`} ref={surfaceRef} onClick={onSurfaceClick} onDoubleClick={onDoubleClick}
@@ -1388,11 +1406,12 @@ export function ReaderView({
       {/* Present always, so the words are announced when they arrive. */}
       <div className="reader-finding" role="status">{showFinding ? <><LoadingSpinner size={16} /><span>Finding panels…</span></>
         : placeNote ? <span>{placeNote}</span> : null}</div>
+      {pageFailures[index]?.waiting ? <div className="reader-status" role="status"><LoadingSpinner size={22} /> Loading page {index + 1}…</div> : null}
       {pageFailures[index]?.failed ? <div className="reader-status reader-status--error reader-page-error" role="alert"
         onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
         <WarningCircle size={22} /><span>Page {index + 1} could not be loaded.</span>
         <button type="button" className="glass-button" onClick={() => setPageFailures((current) => ({
-          ...current, [index]: { failed: false, tries: (current[index]?.tries || 0) + 1 },
+          ...current, [index]: { failed: false, failures: 0, tries: (current[index]?.tries || 0) + 1 },
         }))}><ArrowsClockwise size={16} /> Try again</button>
       </div> : null}
       {window_.map((number) => {
@@ -1404,8 +1423,8 @@ export function ReaderView({
         const hole = scrim ? panelMask(pagePanels(number)[shownStep.panel]) : null;
         const tries = pageFailures[number]?.tries || 0;
         return <img key={`${number}-${tries}`} src={src(tries ? `${item.readUrl}&retry=${tries}` : item.readUrl)} alt={shown ? `Page ${number + 1} of ${count}` : ""}
-          className={`reader-page${shown ? " shown" : ""}${spreads[number] ? " spread" : ""}${shown && panning ? " panning" : ""}${shown && panelMode ? " panel-view" : ""}${scrim ? " scrim" : ""}${pageFailures[number]?.failed ? " failed" : ""}`}
-          onError={() => setPageFailures((current) => ({ ...current, [number]: { failed: true, tries: current[number]?.tries || 0 } }))}
+          className={`reader-page${shown ? " shown" : ""}${spreads[number] ? " spread" : ""}${shown && panning ? " panning" : ""}${shown && panelMode ? " panel-view" : ""}${scrim ? " scrim" : ""}${pageFailures[number]?.failed || pageFailures[number]?.waiting ? " failed" : ""}`}
+          onError={() => pageDidNotArrive(number)}
           aria-hidden={shown ? undefined : "true"} decoding="async" draggable="false"
           ref={shown ? pageRef : undefined}
           style={shown ? {
