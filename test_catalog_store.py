@@ -973,16 +973,20 @@ class CatalogStoreTests(unittest.TestCase):
     def test_a_profiles_notifications_merge_while_unread_and_are_kept_within_bounds(self):
         with tempfile.TemporaryDirectory() as folder:
             store = open_store(self, Path(folder) / "catalog.db")
+            # Yesterday, not a date: a fixed one outlives NOTIFICATIONS_KEEP_DAYS
+            # and is pruned as it is written (it was, from 2026-12-26).
+            yesterday = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1)
+            arrived, merged = yesterday.isoformat(), (yesterday + dt.timedelta(hours=1)).isoformat()
             with store._connect() as connection:
                 connection.execute("INSERT INTO users(id, name, role, created_at, updated_at) VALUES (2, 'Sam', 'reader', '', '')")
             first = store.record_notification(1, "arrived", "arrived:run:7", {"runTitle": "Chew", "items": [{"key": "4"}]},
-                                              at="2026-09-27T10:00:00+00:00", merge=True)
+                                              at=arrived, merge=True)
             again = store.record_notification(1, "arrived", "arrived:run:7", {"runTitle": "Chew", "items": [{"key": "5"}, {"key": "4"}]},
-                                              at="2026-09-27T11:00:00+00:00", merge=True)
+                                              at=merged, merge=True)
             self.assertEqual(first, again, "one line while it is unread")
             [row] = store.notifications_for(1)
             self.assertEqual(([item["key"] for item in row["payload"]["items"]], row["updatedAt"]),
-                             (["4", "5"], "2026-09-27T11:00:00+00:00"))
+                             (["4", "5"], merged))
             store.mark_notifications_read(1)
             later = store.record_notification(1, "arrived", "arrived:run:7", {"items": [{"key": "6"}]}, merge=True)
             self.assertNotEqual(later, first, "once read, news is a new line")
