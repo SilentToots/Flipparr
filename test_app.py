@@ -8841,6 +8841,67 @@ class MangaEbookConversionTests(unittest.TestCase):
             self.assertFalse(kept.get("converted"))
 
 
+class InfiniteComicTests(unittest.TestCase):
+    """X-Men '92 (2015) came out as eight digital chapters and four print
+    issues. A release says which in a tag after the number (2026-12-28)."""
+
+    digital = {"seriesTitle": "X-Men '92 Infinite Comic", "seriesYear": 2015, "issueNumber": "6",
+               "publisher": "Marvel", "format": "comic", "preferredLanguage": "en", "publicationYear": 2015}
+    printed = {**digital, "seriesTitle": "X-Men '92", "issueNumber": "1"}
+
+    def score(self, title, context):
+        return app._release_candidate_score({"title": title}, context)
+
+    def test_the_tag_names_the_digital_series(self):
+        for title in ("X-Men 92 006 (2015) (Digital-Infinite Comic) (BlackManta-Empire)",
+                      "X-Men '92 006 (2015) (Digital-Infinite Comic) (BlackManta-Empire)",
+                      "X-Men.92.006.2015.Digital-Infinite.Comic.BlackManta-Empire",
+                      "X-Men '92 Infinite Comic 006 (2015) (Digital)"):
+            with self.subTest(title=title):
+                self.assertGreaterEqual(self.score(title, self.digital)[0], 85)
+        plural = {**self.digital, "seriesTitle": "X-Men '92 (Infinite Comics)"}
+        self.assertGreaterEqual(
+            self.score("X-Men 92 006 (2015) (Digital-Infinite Comic)", plural)[0], 85)
+
+    def test_the_digital_series_refuses_print_other_chapters_and_other_series(self):
+        for title in ("X-Men 92 006 (2015) (Digital) (Zone-Empire)",
+                      "X-Men 92 008 (2015) (Digital-Infinite Comic) (BlackManta-Empire)",
+                      "Uncanny X-Men 006 (2015) (Digital-Infinite Comic)"):
+            with self.subTest(title=title):
+                self.assertLess(self.score(title, self.digital)[0], 85)
+
+    def test_a_digital_chapter_does_not_answer_for_the_print_issue(self):
+        score, reasons = self.score("X-Men 92 001 (2015) (Digital-Infinite Comic) (BlackManta-Empire)", self.printed)
+        self.assertEqual((score, reasons), (0, ["A digital Infinite Comic, not this series"]))
+        self.assertGreaterEqual(self.score("X-Men 92 001 (2015) (Digital) (Zone-Empire)", self.printed)[0], 85)
+
+    def test_the_search_also_asks_without_the_words(self):
+        forms = app._prowlarr_query_forms(self.digital)
+        self.assertEqual(forms[0], "X-Men 92 Infinite Comic 006")
+        self.assertIn("X-Men 92 006", forms)
+
+    def choose(self, name, context, release, embedded=None):
+        def inventory(parsed):
+            return {"file_health": {"status": "ok"}, "embedded_metadata": embedded or {},
+                    "lookup_identity": {"title": parsed.title, "issue": parsed.issue}}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            source = root / "download"
+            source.mkdir()
+            (source / name).write_bytes(b"comic")
+            with patch("app.inventory_file", side_effect=inventory):
+                return Path(app.select_downloaded_comic(source, context, root, release_title=release)["path"]).name
+
+    def test_the_download_imports_as_the_digital_chapter_only(self):
+        name = "X-Men 92 006 (2015) (Digital-Infinite Comic) (BlackManta-Empire).cbr"
+        for embedded in (None, {"series": "X-Men '92", "number": "6"}):
+            with self.subTest(embedded=embedded):
+                self.assertEqual(self.choose(name, self.digital, name[:-4], embedded), name)
+        with self.assertRaises(app.DownloadContentMismatch) as refused:
+            self.choose(name.replace("006", "001"), self.printed, "X-Men 92 001 (2015) (Digital)")
+        self.assertEqual(refused.exception.kind, "contradiction")
+
+
 class ImportTrustsAMatchingReleaseTests(unittest.TestCase):
     """A download is refused as the wrong comic only when a file says it is.
 

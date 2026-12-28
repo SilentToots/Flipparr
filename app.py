@@ -4285,11 +4285,46 @@ def _release_series_matches(
     stated = _release_issue_range(title)
     if stated:
         numbers.append(stated[0])
+    names = [series_title]
+    if _is_infinite_comic(series_title) and _is_infinite_comic(title):
+        bare = _without_infinite_comic(series_title)
+        if normalized_title(bare):
+            names.append(bare)
     return any(
-        _release_lead_is_series(lead, wanted, series_title, publisher)
+        _release_lead_is_series(lead, normalized_title(str(name)), name, publisher)
+        for name in names
         for number in numbers
         for lead in _release_series_leads(title, number)
     )
+
+
+# Marvel's Infinite Comics: made for a screen, numbered on their own, and often
+# retold in print under the same name. X-Men '92 (2015) was eight of them and
+# four print issues. A catalog puts the words in the title, "X-Men '92 Infinite
+# Comic"; a release puts them in a tag after the number, "X-Men 92 006 (2015)
+# (Digital-Infinite Comic)". Read as one series, digital chapters 1-4 were
+# filed as print #1-4, and chapters 6-8 were refused as another series
+# (owner, 2026-12-28).
+_INFINITE_COMIC = re.compile(r"\binfinite[\s._\-]*comics?\b", re.I)
+
+
+def _is_infinite_comic(value: Any) -> bool:
+    return bool(_INFINITE_COMIC.search(str(value or "")))
+
+
+def _without_infinite_comic(value: Any) -> str:
+    """A title without its "Infinite Comic", as a release names the series."""
+    bare = re.sub(r"\(\s*\)", " ", _INFINITE_COMIC.sub(" ", str(value or "")))
+    return re.sub(r"\s+", " ", bare).strip(" -:,")
+
+
+def _infinite_comic_conflict(name: Any, context: dict[str, Any]) -> str | None:
+    """Why a release or file tagged as an Infinite Comic is not this print
+    issue, or None. The other way round is left to the series name: an
+    untagged "X-Men 92 006" does not name "X-Men '92 Infinite Comic"."""
+    if _is_infinite_comic(name) and not _is_infinite_comic(context.get("seriesTitle")):
+        return "A digital Infinite Comic, not this series"
+    return None
 
 
 def _release_lead_is_series(lead: str, wanted: str, series_title: Any, publisher: Any) -> bool:
@@ -4427,6 +4462,9 @@ def _release_candidate_score(release: dict[str, Any], context: dict[str, Any]) -
         return 0, [f"Labelled as {language_name(conflict)}"]
     if context.get("format") == "manga":
         return _manga_release_score(release, context)
+    infinite = _infinite_comic_conflict(title, context)
+    if infinite:
+        return 0, [infinite]
     conflict_year = _release_year_conflict(title, context)
     if conflict_year:
         return 0, [conflict_year]
@@ -6071,6 +6109,13 @@ def _prowlarr_query_forms(context: dict[str, Any]) -> list[str]:
     # while the same words alone found it twice. An indexer matches words, so
     # the marks never help; only the plain wording is asked (owner, 2026-09-28).
     titles = [_plain_query_title(series) or series]
+    if _is_infinite_comic(series):
+        # "Infinite Comics" in the catalog, "Digital-Infinite Comic" in the
+        # release: a plural is another word to an indexer.
+        bare = _without_infinite_comic(series)
+        plain = _plain_query_title(bare) or bare
+        if plain and plain not in titles:
+            titles.append(plain)
     if context.get("format") == "manga":
         # And as the publisher posts it: without the catalog's "The Manga".
         for form in _manga_title_forms(series)[1:]:
@@ -7147,6 +7192,10 @@ def _download_candidate_score(path: Path, context: dict[str, Any]) -> tuple[int,
         else:
             candidate_title = _MANGA_VOLUME.sub(" ", str(candidate_title or ""))
     expected_title = context.get("seriesTitle") or ""
+    if _is_infinite_comic(expected_title) and _is_infinite_comic(path.name):
+        # The file says it in a tag, so neither name is judged on the words.
+        expected_title = _without_infinite_comic(expected_title) or expected_title
+        candidate_title = _without_infinite_comic(candidate_title) or candidate_title
     # A scene name leads with the publisher and marks the number with "No",
     # so the same trimming the release scorer does is needed again here --
     # otherwise a file that was grabbed as the right issue is refused as
@@ -8381,6 +8430,9 @@ def _choose_downloaded_comic(
             raise refuse(
                 f"Could not tell which of {len(uncontradicted)} files is {wanted_label}", "unidentified",
             )
+    infinite = _infinite_comic_conflict(Path(selected["path"]).name, context)
+    if infinite:
+        raise refuse(infinite, "contradiction")
     # Said in the file or in the folder it arrived in. Refusing here is what
     # makes a foreign edition visible: filed silently, it looks like the issue
     # it claims to be and is only found by opening it.
@@ -8410,6 +8462,11 @@ def _download_contradiction(info: dict[str, Any], context: dict[str, Any]) -> st
     wanted = normalized_title(_without_leading_article(context.get("seriesTitle") or ""))
     if series and wanted:
         stated = normalized_title(_without_leading_article(series))
+        if _is_infinite_comic(context.get("seriesTitle")):
+            # Its ComicInfo rarely says "Infinite Comic".
+            wanted = normalized_title(_without_leading_article(
+                _without_infinite_comic(context.get("seriesTitle")))) or wanted
+            stated = normalized_title(_without_leading_article(_without_infinite_comic(series)))
         if difflib.SequenceMatcher(None, stated, wanted).ratio() < 0.55:
             return f"{name} says it is {series}, not {context.get('seriesTitle')}"
     return None

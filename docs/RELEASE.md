@@ -155,6 +155,12 @@ You lose manual corrections, aliases and request history — not files.
 
 ### Unreleased
 
+- **A digital Infinite Comic is told from the print series of the same name.**
+  Releases say it in a tag after the number, "X-Men 92 006 (2015)
+  (Digital-Infinite Comic)". The tag was ignored, so chapters 1-4 were filed
+  as the print X-Men '92 #1-4, and Find release called the right files "Not
+  this series" for X-Men '92 Infinite Comic. They now match the digital
+  series, and are set aside, saying why, for a print one.
 - **A restart no longer files comics under another series.** Secret Wars 2099
   #1 had left "Secret Wars" as a guessed name for its own run, and an update's
   restart moved all nine issues of Secret Wars (2015) to it; the Pull List then
