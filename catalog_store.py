@@ -3154,6 +3154,27 @@ class CatalogStore:
                 (raw_key,),
             ).fetchone()
         now = _utc_now()
+        # An unconfirmed alias is a guess left by some earlier file, and an
+        # alias has one owner. Secret Wars 2099 #1 left "Secret Wars" on the
+        # 2099 run, so the real Secret Wars (2015), added later, lost its nine
+        # comics to it at the next start (2026-12-28). A run that carries the
+        # title itself outranks the guess, and takes the alias over.
+        if row is not None and not provider_anchored:
+            guess = connection.execute(
+                """SELECT series_aliases.id, series_runs.canonical_title
+                   FROM series_aliases
+                   JOIN series_runs ON series_runs.id=series_aliases.series_run_id
+                   WHERE series_aliases.normalized_alias=? AND series_aliases.confirmed=0""",
+                (canonical_key,),
+            ).fetchone()
+            if guess and _normalized(guess["canonical_title"]) != canonical_key:
+                titled = matching_runs()
+                if titled:
+                    row = {"series_run_id": int(max(titled, key=candidate_rank)["id"])}
+                    connection.execute(
+                        "UPDATE series_aliases SET series_run_id=? WHERE id=?",
+                        (row["series_run_id"], guess["id"]),
+                    )
         if row:
             series_run_id = int(row["series_run_id"])
             series = connection.execute("SELECT * FROM series_runs WHERE id=?", (series_run_id,)).fetchone()
@@ -3240,6 +3261,28 @@ class CatalogStore:
                 )
         return series_run_id
 
+    @staticmethod
+    def _imported_run(
+        connection: sqlite3.Connection, file_id: int, override: dict[str, Any],
+    ) -> int | None:
+        """The run a comic Flipparr fetched is already filed under, to keep it.
+
+        The request that fetched it named the run, which the title alone
+        cannot do again at the next start or scan: a relaunch shares every
+        word of it. Only while that run still carries the requested title --
+        a comic filed elsewhere is worked out afresh.
+        """
+        filed = connection.execute(
+            """SELECT series_runs.id, series_runs.canonical_title
+               FROM file_identities
+               JOIN series_runs ON series_runs.id=file_identities.series_run_id
+               WHERE file_identities.file_id=?""", (file_id,)
+        ).fetchone()
+        wanted = _normalized(override.get("seriesTitle"))
+        if filed and wanted and _normalized(filed["canonical_title"]) == wanted:
+            return int(filed["id"])
+        return None
+
     def _reconcile_file_identity(
         self, file_id: int, parsed: dict[str, Any], result: dict[str, Any], override: dict[str, Any] | None = None,
         *, connection: sqlite3.Connection | None = None, pinned_run_id: int | None = None,
@@ -3247,9 +3290,12 @@ class CatalogStore:
         if override is None:
             with self._borrowed_read(connection) as read_connection:
                 row = read_connection.execute(
-                    "SELECT fields_json, match_candidate_json FROM file_metadata_overrides WHERE file_id=?", (file_id,)
+                    """SELECT fields_json, match_candidate_json, match_source
+                       FROM file_metadata_overrides WHERE file_id=?""", (file_id,)
                 ).fetchone()
-            override = _load_json(row["fields_json"], {}) if row else {}
+                override = _load_json(row["fields_json"], {}) if row else {}
+                if pinned_run_id is None and row and row["match_source"] == "verified acquisition request":
+                    pinned_run_id = self._imported_run(read_connection, file_id, override)
             selected_candidate = _load_json(row["match_candidate_json"], None) if row else None
             if selected_candidate:
                 result = {**result, "recommendation": selected_candidate}

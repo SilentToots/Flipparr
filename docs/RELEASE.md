@@ -155,6 +155,15 @@ You lose manual corrections, aliases and request history — not files.
 
 ### Unreleased
 
+- **A restart no longer files comics under another series.** Secret Wars 2099
+  #1 had left "Secret Wars" as a guessed name for its own run, and an update's
+  restart moved all nine issues of Secret Wars (2015) to it; the Pull List then
+  called them missing. A run that carries the title itself now outranks a
+  guessed name, which it takes over, and a comic Flipparr fetched stays in the
+  run it was fetched for. Comics already misfiled this way go back at the next
+  start.
+- **An issue that was imported and is missing again offers "Find release"**
+  and says what it is waiting for, rather than "Added to library".
 - **A dropped connection no longer puts up an error, or sample comics.** On an
   iPhone a request is often lost as the page comes back from the background or
   the network changes; one was enough for "Load failed" or "Showing sample

@@ -871,6 +871,104 @@ class CatalogStoreTests(unittest.TestCase):
                 ).fetchone()["series_run_id"])
             self.assertEqual(filed, runs[2016])
 
+    def _filed_run(self, store, path):
+        with store._connect() as connection:
+            return int(connection.execute(
+                """SELECT file_identities.series_run_id
+                   FROM file_identities JOIN files ON files.id=file_identities.file_id
+                   WHERE files.path=?""", (str(path),),
+            ).fetchone()["series_run_id"])
+
+    def _import_issue(self, store, root, name, title, run_id, claimed=None, number="1", year=2015):
+        comic = Path(root) / name
+        comic.write_bytes(name.encode())
+        parsed = ParsedFile(str(comic), comic.name, ".cbz", title, issue=number, year=year)
+        store.ingest_acquisition_import(
+            str(root), parsed,
+            {
+                "parsed": parsed.__dict__, "lookup_identity": parsed.__dict__,
+                "embedded_metadata": {}, "file_health": {"status": "ok"},
+                "recommendation": {
+                    "source": "ComicInfo.xml", "title": claimed, "issue": number,
+                    "publication_year": year, "record_type": "single_issue", "publisher": "Marvel",
+                } if claimed else None,
+                "file_cover": None,
+            },
+            {"seriesTitle": title, "recordType": "issue", "issueNumber": number, "publisher": "Marvel"},
+            series_run_id=run_id,
+        )
+        return comic
+
+    def _secret_wars(self, folder):
+        """The library of 2026-12-28: Secret Wars 2099 #1 arrived first and
+        left "Secret Wars" as an unconfirmed alias of its run."""
+        root = Path(folder)
+        store = open_store(self, root / "catalog.db")
+        with store._connect() as connection:
+            runs = {}
+            for title in ("Secret Wars 2099", "Secret Wars"):
+                runs[title] = int(connection.execute(
+                    """INSERT INTO series_runs(canonical_title, canonical_key, start_year, publisher, created_at, updated_at)
+                       VALUES (?, ?, 2015, 'Marvel', 'now', 'now')""",
+                    (title, title.replace(" ", "").lower()),
+                ).lastrowid)
+        self._import_issue(store, root, "Secret Wars 2099 (2015) #001.cbz", "Secret Wars 2099",
+                           runs["Secret Wars 2099"], claimed="Secret Wars")
+        comic = self._import_issue(store, root, "Secret Wars (2015) #001.cbz", "Secret Wars", runs["Secret Wars"])
+        with store._connect() as connection:
+            owner = connection.execute(
+                "SELECT series_run_id, confirmed FROM series_aliases WHERE alias='Secret Wars'").fetchone()
+        return root, store, runs, comic, owner
+
+    def test_a_restart_keeps_an_import_from_another_runs_guessed_alias(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root, store, runs, comic, owner = self._secret_wars(folder)
+            self.assertEqual((owner["series_run_id"], owner["confirmed"]), (runs["Secret Wars 2099"], 0))
+            self.assertEqual(self._filed_run(store, comic), runs["Secret Wars"])
+            store = open_store(self, root / "catalog.db")
+            self.assertEqual(self._filed_run(store, comic), runs["Secret Wars"])
+
+    def test_a_restart_returns_comics_a_guessed_alias_misfiled(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root, store, runs, comic, _ = self._secret_wars(folder)
+            with store._connect() as connection:
+                connection.execute(
+                    """UPDATE file_identities SET series_run_id=? WHERE file_id=
+                       (SELECT id FROM files WHERE path=?)""", (runs["Secret Wars 2099"], str(comic)))
+            store = open_store(self, root / "catalog.db")
+            self.assertEqual(self._filed_run(store, comic), runs["Secret Wars"])
+            self.assertEqual(
+                self._filed_run(store, root / "Secret Wars 2099 (2015) #001.cbz"), runs["Secret Wars 2099"])
+            with store._connect() as connection:
+                owner = connection.execute(
+                    "SELECT series_run_id FROM series_aliases WHERE alias='Secret Wars'").fetchone()
+            self.assertEqual(owner["series_run_id"], runs["Secret Wars"])
+
+    def test_a_confirmed_alias_still_outranks_a_run_of_that_title(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root, store, runs, comic, _ = self._secret_wars(folder)
+            with store._connect() as connection:
+                connection.execute("UPDATE series_aliases SET confirmed=1 WHERE alias='Secret Wars'")
+                connection.execute(
+                    """UPDATE file_identities SET series_run_id=? WHERE file_id=
+                       (SELECT id FROM files WHERE path=?)""", (runs["Secret Wars 2099"], str(comic)))
+            store = open_store(self, root / "catalog.db")
+            self.assertEqual(self._filed_run(store, comic), runs["Secret Wars 2099"])
+
+    def test_a_restart_keeps_an_import_in_the_relaunch_it_was_fetched_for(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            store = open_store(self, root / "catalog.db")
+            with store._connect() as connection:
+                runs = [int(connection.execute(
+                    """INSERT INTO series_runs(canonical_title, canonical_key, start_year, publisher, created_at, updated_at)
+                       VALUES ('Nightwing', ?, ?, 'DC Comics', 'now', 'now')""", (key, year)).lastrowid)
+                    for key, year in (("nightwing", 2011), ("nightwing::year:2016", 2016))]
+            comic = self._import_issue(store, root, "Nightwing #023.cbz", "Nightwing", runs[1], number="23", year=None)
+            self.assertEqual(self._filed_run(store, comic), runs[1])
+            store = open_store(self, root / "catalog.db")
+            self.assertEqual(self._filed_run(store, comic), runs[1])
+
     def test_rebuild_removes_issues_a_misfiled_file_invented(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
