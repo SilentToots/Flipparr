@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   classifyRequest, groupPullList, tabCount, lastArrivalAt, isWorking,
-  RECENT_ARRIVAL_DAYS, jobsForTab,
+  RECENT_ARRIVAL_DAYS, jobsForTab, canFindRelease, jobArrived, jobDisplayStatus, downloadStateLabel,
 } from "../src/pull-list.js";
 
 const NOW = new Date("2026-09-09T12:00:00Z");
@@ -349,4 +349,26 @@ test("a download the person stopped is wanted again, not failed", async () => {
   const pack = { id: "9", status: "open", jobs: Array.from({ length: 37 }, (_, index) => ({ ...stopped, id: String(index) })) };
   assert.deepEqual(requestTabs(pack), ["wanted"]);
   assert.equal(jobsNeedingAttention({ requests: [pack] }), 0, "a stopped pack needs no one's attention");
+});
+
+test("an issue imported once and missing again can be looked for", () => {
+  // Secret Wars (2015), 2026-12-28: nine issues, imported, then queued anew.
+  const lost = { id: 1, status: "queued", downloadStatus: "imported" };
+  assert.equal(canFindRelease(lost), true);
+  assert.equal(jobArrived(lost), false);
+  assert.equal(jobDisplayStatus(lost), "queued");
+  assert.equal(downloadStateLabel(lost, { imported: "Added to library" }), undefined);
+  assert.equal(classifyRequest(req({ jobs: [lost] }), NOW), "wanted");
+  assert.equal(jobDisplayStatus({ ...lost, status: "searching" }), "searching");
+});
+
+test("an issue that arrived, or is on its way, offers no release search", () => {
+  const here = arrived(1, daysAgo(1));
+  assert.equal(jobArrived(here), true);
+  assert.equal(jobDisplayStatus(here), "imported");
+  // Imported a moment ago, before the server has settled the job.
+  assert.equal(jobArrived({ status: "grabbed", downloadStatus: "imported" }), true);
+  for (const job of [here, { status: "grabbed", downloadStatus: "imported" },
+    { status: "queued", downloadStatus: "downloading" }]) assert.equal(canFindRelease(job), false);
+  assert.equal(canFindRelease({ status: "queued" }), true);
 });

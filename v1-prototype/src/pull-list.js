@@ -40,6 +40,27 @@ const jobInFlight = (job) =>
   (job.downloadStatus && IN_FLIGHT_DOWNLOADS.has(job.downloadStatus))
   || (!job.downloadStatus && IN_FLIGHT_JOBS.has(job.status));
 
+/**
+ * Imported once, and missing again: its file was deleted or filed under
+ * another run, so the server queued the issue anew. The download row still
+ * says "imported", which hid Find release on all nine of Secret Wars (2015)
+ * while the page called them missing (2026-12-28).
+ */
+const missingAgain = (job) =>
+  job?.downloadStatus === "imported" && ["queued", "waiting", "searching", "failed"].includes(job.status);
+
+/** Whether this job's comic arrived and is still accounted for. */
+export const jobArrived = (job) => job?.downloadStatus === "imported" && !missingAgain(job);
+
+/** The state a row shows: its download's, unless that no longer says anything. */
+export const jobDisplayStatus = (job) =>
+  (job.downloadStopped || missingAgain(job) ? null : job.downloadStatus) || job.status;
+
+/** Whether a person can look for a release for this issue now. */
+export const canFindRelease = (job) =>
+  (!job.downloadStatus || missingAgain(job))
+  && !["grabbed", "fulfilled", "cancelled"].includes(job.status);
+
 /** Still to be found: not here, not failed, and nothing under way for it. */
 const jobWanted = (job) => !settled(job) && !jobHasFailed(job) && !jobInFlight(job);
 
@@ -177,7 +198,8 @@ export function releaseTransport(candidate) {
  * for its file list before any of it is fetched -- only the wanted files are. */
 export function downloadStateLabel(job, labels) {
   // Stopped by a person: the issue's own state says what happens next.
-  if (job?.downloadStopped) return undefined;
+  // Imported once and missing again says so the same way.
+  if (job?.downloadStopped || missingAgain(job)) return undefined;
   const status = job?.downloadStatus;
   if (status === "queued" && job?.downloadSource === "qbittorrent") return "Waiting for its file list";
   if (status === "queued" && job?.downloadSource === "direct_site") return "Starting download";
